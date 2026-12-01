@@ -193,27 +193,69 @@
   const STAMP_RE = /^\d{4}[a-z]$/i;
   const isStamp = t => STAMP_RE.test(String(t == null ? '' : t).trim());
   const low = v => String(v == null ? '' : v).replace(/\s+/g, '').toLowerCase();
-  const searchHay = p => low(p.bed) + low(p.chart) + low(p.name) + low(p.dept) + low(p.vs) + low(p.dr);
+  const consSearchText = p => (Array.isArray(p && p.cons_info) ? p.cons_info : [])
+    .filter(c => c && typeof c === 'object')
+    .map(c => low(c.vs) + low(c.dr) + low(c.from) + low(c.sec) + low(c.reason)).join('');
+  const searchHay = p => low(p.bed) + low(p.chart) + low(p.name) + low(p.dept) + low(p.vs) + low(p.dr) + consSearchText(p);
   function searchMatch(p, terms) {
     if (!p || typeof p !== 'object') return false;
     if (!terms || !terms.length) return true;
     const hay = searchHay(p), dr = low(p.dr);
-    return terms.some(t => isStamp(t) ? (!!dr && dr === low(t)) : hay.includes(low(t)));
+    const cdr = (Array.isArray(p.cons_info) ? p.cons_info : []).map(c => low(c && c.dr)).filter(Boolean);
+    return terms.some(t => isStamp(t) ? ((!!dr && dr === low(t)) || cdr.includes(low(t))) : hay.includes(low(t)));
   }
 
-  /* ---- v66 modes: im = 內科總值 (every record), second = 次專科二線 (MO/HEMA, one zone), lite = 平日 Lite (MO/HEMA of the
-   * ticked attendings), consult = 會診 (records whose chart is in payload "cons"). Pure: the caller passes the choices. ---- */
+  /* ---- v66/v68 modes: im = 內科總值 (every record), second = 次專科二線 (MO/HEMA, one zone), lite = 平日 Lite (MO/HEMA of
+   * the ticked attendings + unreplied consults linked to the ticked attendings), consult = 會診 (unreplied consults). ---- */
   const MODE_IDS = ['im', 'second', 'lite', 'consult'];
+  const UNASSIGNED_KEY = '__CONS_UNASSIGNED__';
   /* stored value -> mode id; v60 values: night -> im, second -> second, plain -> '' (= nothing chosen yet, show the picker) */
   const migrateMode = v => v === 'night' ? 'im' : MODE_IDS.includes(v) ? v : '';
   const isMH = p => !!p && typeof p === 'object' && /^(MO|HEMA)$/i.test(String(p.dept == null ? '' : p.dept).trim());
   /* attending key: stamp, else the name ('' when neither is filled) */
   const drKey = p => String((p && (p.dr || p.vs)) || '').trim();
+  /* map MO/HEMA attending name -> canonical drKey so consults carrying only a VS name join that VS's Lite group */
+  function vsKeyMap(P) {
+    const m = new Map();
+    (Array.isArray(P) ? P : []).forEach(p => {
+      if (!isMH(p)) return;
+      const vs = str(p.vs), k = drKey(p);
+      if (vs && k && !m.has(vs)) m.set(vs, k);
+    });
+    return m;
+  }
+  function consAttendingKey(c, map) {
+    if (!c || typeof c !== 'object') return UNASSIGNED_KEY;
+    const dr = str(c.dr), vs = str(c.vs);
+    if (dr) return dr;
+    if (vs) return (map && map.get(vs)) || vs;
+    return UNASSIGNED_KEY;
+  }
+  /* consult entries belonging to record p (from p.cons_info or matched by chart in payload cons) */
+  function consForPatient(p, cons) {
+    if (!p || typeof p !== 'object') return [];
+    if (Array.isArray(p.cons_info) && p.cons_info.length) return p.cons_info.filter(c => c && typeof c === 'object');
+    const ch = str(p.chart);
+    if (!ch || !Array.isArray(cons) || !cons.length) return [];
+    const out = [];
+    cons.forEach(c => {
+      if (c && typeof c === 'object') { if (str(c.chart) === ch) out.push(c); }
+      else if (str(c) === ch) out.push({chart: ch, sec: '', vs: '', dr: '', from: '', reason: ''});
+    });
+    return out;
+  }
   /* charts named in payload "cons" (items {chart, ...}; a bare string is accepted too) */
   function consCharts(cons) {
     const s = new Set();
     (Array.isArray(cons) ? cons : []).forEach(c => { const ch = c && typeof c === 'object' ? c.chart : c; if (ch != null && String(ch).trim()) s.add(String(ch).trim()); });
     return s;
+  }
+  /* group key for record p in Lite mode: own MO/HEMA attending if ticked, else first ticked consult attending key */
+  function liteGroupKey(p, ticks, cons, map) {
+    const tk = ticks instanceof Set ? ticks : new Set(Array.isArray(ticks) ? ticks.map(String) : []);
+    if (isMH(p) && tk.has(drKey(p))) return drKey(p);
+    const hit = consForPatient(p, cons).find(c => tk.has(consAttendingKey(c, map)));
+    return hit ? consAttendingKey(hit, map) : drKey(p);
   }
   /* indexes of P in the mode's set (P order). o = {zone: zone word, ticks: attending keys, cons: payload cons,
    * searching: a query is typed (mode second then covers both zones)} */
@@ -221,32 +263,68 @@
     o = o || {};
     const ticks = new Set(Array.isArray(o.ticks) ? o.ticks.map(String) : o.ticks instanceof Set ? Array.from(o.ticks, String) : []);
     const charts = mode === 'consult' ? consCharts(o.cons) : null;
+    const map = mode === 'lite' ? vsKeyMap(P) : null;
     const out = [];
     (Array.isArray(P) ? P : []).forEach((p, i) => {
       if (!p || typeof p !== 'object') return;
       let ok;
       if (mode === 'second') ok = isMH(p) && (!!o.searching || (!!o.zone && p.zone === o.zone));
-      else if (mode === 'lite') ok = isMH(p) && ticks.has(drKey(p));
-      else if (mode === 'consult') ok = charts.has(String(p.chart == null ? '' : p.chart).trim());
+      else if (mode === 'lite') ok = (isMH(p) && ticks.has(drKey(p))) || (ticks.size > 0 && consForPatient(p, o.cons).some(c => ticks.has(consAttendingKey(c, map))));
+      else if (mode === 'consult') ok = charts.has(String(p.chart == null ? '' : p.chart).trim()) || consForPatient(p, null).length > 0;
       else ok = true;
       if (ok) out.push(i);
     });
     return out;
   }
-  /* distinct attendings of the MO/HEMA records for the Lite tick list: [{key, name, dr, n}] sorted by name, then key.
-   * name = the attending name seen most often for that key */
-  function attendingList(P) {
-    const by = new Map();
+  /* distinct attendings of the MO/HEMA records (+ consulted attendings when cons is passed) for the Lite tick list:
+   * [{key, name, dr, n, cn?}] sorted by name, then key. Keeps exact {key, dr, n, name} shape when cons is omitted. */
+  function attendingList(P, cons) {
+    const by = new Map(), withCons = Array.isArray(cons);
     (Array.isArray(P) ? P : []).forEach(p => {
       if (!isMH(p)) return;
       const k = drKey(p), nm = String(p.vs || '').trim() || String(p.dr || '').trim() || '（未填主治）';
-      const e = by.get(k) || {key: k, dr: String(p.dr || '').trim(), n: 0, names: {}};
+      const e = by.get(k) || {key: k, dr: String(p.dr || '').trim(), n: 0, cn: 0, names: {}, cseen: new Set()};
       e.n++; e.names[nm] = (e.names[nm] || 0) + 1; if (!e.dr && p.dr) e.dr = String(p.dr).trim();
       by.set(k, e);
     });
-    return Array.from(by.values()).map(e => ({key: e.key, dr: e.dr, n: e.n,
-      name: Object.entries(e.names).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]}))
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant') || a.key.localeCompare(b.key));
+    if (withCons && cons.length) {
+      const map = vsKeyMap(P);
+      cons.forEach(raw => {
+        if (raw == null || raw === '') return;
+        const c = typeof raw === 'object' ? raw : {chart: String(raw)};
+        const ch = str(c.chart);
+        if (!ch) return;
+        const k = consAttendingKey(c, map);
+        const nm = k === UNASSIGNED_KEY ? '未指定主治（科會診）' : (str(c.vs) || str(c.dr) || '未指定主治（科會診）');
+        const e = by.get(k) || {key: k, dr: k === UNASSIGNED_KEY ? '' : str(c.dr), n: 0, cn: 0, names: {}, cseen: new Set()};
+        if (!e.cseen.has(ch)) { e.cseen.add(ch); e.cn++; }
+        if (!e.n) e.names[nm] = (e.names[nm] || 0) + 1;
+        if (!e.dr && c.dr && k !== UNASSIGNED_KEY) e.dr = str(c.dr);
+        by.set(k, e);
+      });
+    }
+    return Array.from(by.values()).map(e => {
+      const row = {key: e.key, dr: e.dr, n: e.n,
+        name: Object.entries(e.names).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]};
+      if (withCons) row.cn = e.cn;
+      return row;
+    }).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant') || a.key.localeCompare(b.key));
+  }
+  /* today's newly signed-off lab / culture / TM / imaging / pathology / CXR items across P, newest time first */
+  function allNewReportItems(P) {
+    const out = [], seen = new Set();
+    (Array.isArray(P) ? P : []).forEach((p, pi) => {
+      if (!p || typeof p !== 'object' || !Array.isArray(p.newr)) return;
+      p.newr.forEach(r => {
+        if (!r || typeof r !== 'object' || !str(r.id) || !str(r.s)) return;
+        let id = `new|${str(p.chart)}|${str(r.id)}`;
+        if (seen.has(id)) id += '#' + pi;
+        seen.add(id);
+        out.push({id: id, pi: pi, t: str(r.t), k: str(r.k), s: str(r.s), abn: !!r.abn});
+      });
+    });
+    out.sort((a, b) => str(b.t).localeCompare(str(a.t)) || cmpWard(P[a.pi], P[b.pi]) || a.pi - b.pi);
+    return out;
   }
   /* per-record fetch time "rt" (ISO minute, "T" or space) -> {txt: "11/28 09:05", old: older than the data stamp by 1 h+} */
   function rtInfo(rt, stamp) {
@@ -326,7 +404,7 @@
     return null;
   }
 
-  const api = {MODE_IDS, migrateMode, isMH, drKey, consCharts, modeIdx, attendingList, isStamp, searchMatch, rtInfo, culState, microOrgs, astHtml,
+  const api = {MODE_IDS, UNASSIGNED_KEY, migrateMode, isMH, drKey, vsKeyMap, consAttendingKey, consForPatient, consCharts, liteGroupKey, modeIdx, attendingList, allNewReportItems, isStamp, searchMatch, rtInfo, culState, microOrgs, astHtml,
                GROUPS, NIGHT_RULES, nightItems, nightHelp, stampNaiveMs, splitTerms, matchAny, drMatch, priorityHelp, cleanSer, shortStamp, priorityItems, toggleId, pruneChecks, splitItems, patientsInOrder, cmpWard, bldRank, setInner, labArrow, stripSpec, stripY, stampAgeH, pickBanner};
   Object.assign(G, api);
   G.LG = api;

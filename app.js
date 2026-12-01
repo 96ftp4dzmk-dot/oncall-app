@@ -46,9 +46,10 @@ let REQ_MSG = '';     // result of the last 「請更新」
 let REQ_SENDING = false;   // a 「請更新」 POST is in flight
 let SESSION = 0;      // bumped by lock(): async work that started in an earlier session must not touch the screen or memory
 let ITEMS = [];       // priority items for the current data (logic.js priorityItems), memory only
+let NEW_ITEMS = [];   // today's newly signed-off lab / culture / TM / imaging / pathology / CXR items, memory only
 let CHECKS = [];      // ticked item ids in tick order, memory only; stored encrypted (see loadChecks / saveChecks)
 let BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};   // inputs of logic.js pickBanner
-const APP_V = 'v67';   // keep equal to SHELL_V in sw.js
+const APP_V = 'v68';   // keep equal to SHELL_V in sw.js
 const NOTE_INFO = 'oncall-notes-v1';   // subkey label for the to-do notes and the audio (crypto.js sealBytes)
 let NOTES = {};       // {chart: {todo: bool, items: [{id, t, done}], audio: [{id, ts, s, mime}]}}; memory only, stored sealed
 let UNDO = null;      // last 「待辦」 change {chart, before} for the 復原 button
@@ -62,6 +63,7 @@ const num = v => { const n = Number(v); return v == null || v === '' || !Number.
 const mk = (t, on) => on ? `<span class="mk">${esc(t)}</span>` : esc(t);
 const pad = n => String(n).padStart(2, '0');
 const fmtT = ms => { const d = new Date(Number(ms)); return `${pad(d.getUTCMonth()+1)}/${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
+const fmtTD = (ms, yr) => { const d = new Date(Number(ms)); return (yr ? String(d.getUTCFullYear()).slice(-2) + '/' : '') + `${pad(d.getUTCMonth()+1)}/${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
 const clip = (s, n) => String(s == null ? '' : s).slice(0, n || 20);
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 function hist(u) { try { history.replaceState(null, '', u || location.pathname + location.search); } catch (e) {} }
@@ -107,30 +109,31 @@ const chipHtml = it => `<span class="chip g${Number(it.g)}">${esc(it.txt)}</span
 /* recompute the priority items from P and drop ticks whose item is gone or changed -> true when the ticks changed */
 /* v66: every record is full (a v60 "x" record is treated as a normal one). ITEMS = priority items of every record (ticks are
    pruned against these, so switching modes never drops a tick); MITEMS = the ones of the current mode's set (優先 tab). */
-let MITEMS = [];
+let MITEMS = [], MNEW = [];
 const liteTicks = () => (NOTES && Array.isArray(NOTES._lite) ? NOTES._lite.map(String) : []);
 const consList = () => (D && Array.isArray(D.cons) ? D.cons.filter(c => c != null && c !== '') : []);
 /* indexes of the current mode's set; searching = a query is typed (mode B then covers both zones) */
 const modeSet = searching => (P ? modeIdx(P, st.mode, {zone: zoneWord(), ticks: liteTicks(), cons: consList(), searching: !!searching}) : []);
-function refreshMode() { const s = new Set(modeSet(false)); MITEMS = ITEMS.filter(it => s.has(it.pi)); }
+function refreshMode() { const s = new Set(modeSet(false)); MITEMS = ITEMS.filter(it => s.has(it.pi)); MNEW = NEW_ITEMS.filter(it => s.has(it.pi)); }
 function recalc() {
   ITEMS = priorityItems(P);
-  const kept = pruneChecks(CHECKS, ITEMS), changed = kept.length !== CHECKS.length;
+  NEW_ITEMS = allNewReportItems(P);
+  const kept = pruneChecks(CHECKS, ITEMS.concat(NEW_ITEMS)), changed = kept.length !== CHECKS.length;
   CHECKS = kept;
   refreshMode();
   return changed;
 }
 /* a mode that cannot list anyone yet: the reason as an empty-state block, or '' */
 function modeEmpty() {
-  if (st.mode === 'consult' && !consList().length) return `<div class="empty">會診資料尚未接上<small>MO / HEMA 未回覆會診的院內頁面尚未接上；接上後這裡會列出被會診的${U.pt}。目前請改用其他模式。</small></div>`;
-  if (st.mode === 'lite' && !liteTicks().length) return `<div class="empty">尚未勾選主治<small>在上方「主治」清單勾選要看的主治醫師</small></div>`;
+  if (st.mode === 'consult' && !consList().length && !(P && P.some(p => consForPatient(p, null).length))) return `<div class="empty">目前沒有未回覆會診<small>MO / HEMA 目前無待回覆會診單，或請改用其他模式。</small></div>`;
+  if (st.mode === 'lite' && !liteTicks().length) return `<div class="empty">尚未勾選主治<small>在上方「主治」清單勾選要看的主治醫師（含會診串接主治）</small></div>`;
   return '';
 }
 
 const TAB_TITLE = {pri: '優先', all: '全部', todo: '待辦'};
 /* 待辦 tab: the indexes of the patients whose note is marked 待辦 (left swipe), in P order */
 function renderTabs() {
-  const open = patientGroups().filter(x => !x.done).length;
+  const open = patientGroups().filter(x => !x.done).length + MNEW.filter(it => !CHECKS.includes(it.id)).length;
   $('.tb [data-tab=pri]').innerHTML = '優先' + (open ? `<span class="ct">${open}</span>` : '');
   $('.tb [data-tab=all]').textContent = `全部 ${modeSet(false).length}`;
   document.querySelectorAll('.tb button').forEach(b => b.classList.toggle('on', b.dataset.tab === st.tab));
@@ -146,11 +149,12 @@ function renderMbar() {
   $('#zone').innerHTML = zs ? [['i', U.zi], ['o', U.zo]].map(([k, z]) => `<button type="button" class="${st.zs === k && !searching ? 'on' : ''}" data-z="${k}">${esc(z)} ${P.filter(p => isMH(p) && p.zone === z).length}</button>`).join('') : '';
   const lt = $('#lite');
   if (st.mode !== 'lite') { lt.innerHTML = ''; lt.style.display = 'none'; return; }
-  const list = attendingList(P), on = new Set(liteTicks()), n = list.filter(a => on.has(a.key)).length;
+  const list = attendingList(P, consList()), on = new Set(liteTicks()), n = list.filter(a => on.has(a.key)).length;
   const open = st.ltOpen == null ? !n : st.ltOpen;
+  const cntTxt = a => a.cn ? (a.n ? `${a.n}+會診${a.cn}` : `會診${a.cn}`) : String(a.n);
   lt.style.display = '';
   lt.innerHTML = `<button type="button" class="lth" data-ltog aria-expanded="${open}">主治 <small>已選 ${n} / ${list.length} 位</small><span class="chev">${open ? '▾' : '▸'}</span></button>` + (open ?
-    (list.length ? list.map(a => `<div class="ltr${on.has(a.key) ? ' on' : ''}" role="checkbox" aria-checked="${on.has(a.key)}" tabindex="0" data-lk="${esc(a.key)}"><span class="cbx"></span><span class="ln">${esc(a.name)}</span><small>${esc(a.dr)}</small><em>${a.n}</em></div>`).join('')
+    (list.length ? list.map(a => `<div class="ltr${on.has(a.key) ? ' on' : ''}" role="checkbox" aria-checked="${on.has(a.key)}" tabindex="0" data-lk="${esc(a.key)}"><span class="cbx"></span><span class="ln">${esc(a.name)}</span><small>${esc(a.dr)}</small><em>${esc(cntTxt(a))}</em></div>`).join('')
       : `<div class="ltr0">這份資料沒有 MO / HEMA ${U.pt}</div>`)
     + '<div class="ltb"><button type="button" data-lall="1">全選</button><button type="button" data-lall="0">清除</button></div>' : '');
 }
@@ -195,7 +199,7 @@ function patientGroups() {
   return Array.from(by.entries()).map(([pi, its]) => ({pi: pi, its: its, g: Math.min(...its.map(it => it.g)),
                                                        done: its.every(it => CHECKS.includes(it.id))}));
 }
-let PRI_COLL = new Set();      // collapsed 優先 groups (group number, or 'done')
+let PRI_COLL = new Set();      // collapsed 優先 groups (group number, 'done', 'newr', or 'newrdone')
 /* when each priority tick was made: NOTES._ct = {item id: ms}, sealed with the notes (feeds the 今日 summary) */
 function markTicks(before) {
   const ct = Object.assign({}, NOTES._ct || {}), now = Date.now();
@@ -203,7 +207,39 @@ function markTicks(before) {
   before.forEach(id => { if (!CHECKS.includes(id)) delete ct[id]; });
   NOTES._ct = ct; saveNotes();
 }
-/* 今日摘要（優先頁頂部）：待做 = 未完成的待處理文字；今天完成 = 今天勾掉的優先項目與待處理文字（附時間） */
+/* 置頂區塊：今日新的檢驗檢查報告（每次刷新出現的今日新檢驗、培養、腫瘤指標、重點影像、病理、CXR，閱讀後打勾保存） */
+function newReportsHtml() {
+  if (!P) return '';
+  const open = MNEW.filter(it => !CHECKS.includes(it.id)), done = MNEW.filter(it => CHECKS.includes(it.id));
+  const coll = PRI_COLL.has('newr');
+  if (!MNEW.length) {
+    return `<div class="newblk"><div class="new-h"><span>今日新的檢驗檢查報告</span><span class="nbdg zero">0</span></div><div class="new-e">目前尚無今日新簽發的檢驗或檢查報告</div></div>`;
+  }
+  const nrow = (it, isDone) => {
+    const p = P[it.pi] || {};
+    return `<div class="ck nrw${isDone ? ' done' : ''}" role="checkbox" aria-checked="${isDone}" tabindex="0" data-id="${esc(it.id)}"><span class="cbx"></span><span class="idc"><span class="bed">${esc(p.bed)}</span><span class="nm">${esc(p.name)}</span><span class="pmeta">${esc(p.chart || '')}</span><span class="pmeta">${esc(p.vs || '')}</span></span><span class="nbody">${it.t ? `<span class="ntm">${esc(it.t)}</span>` : ''}${it.k ? `<span class="nk${it.abn ? ' abn' : ''}">${esc(it.k)}</span>` : ''}<span class="ns${it.abn ? ' abn' : ''}">${esc(it.s)}</span></span><button class="go" type="button" data-go="${Number(it.pi)}" aria-label="開啟${U.pt}頁">›</button></div>`;
+  };
+  const clrBtn = !coll && open.length ? '<button class="nclr" type="button" data-newall="1">全部已讀</button>' : '';
+  let h = `<div class="newblk"><div class="new-h tg" role="button" tabindex="0" aria-expanded="${!coll}" data-gtog="newr"><span>今日新的檢驗檢查報告</span><span class="nbdg${open.length ? '' : ' zero'}">未讀 ${open.length} / ${MNEW.length}</span>${clrBtn}<span class="chev${clrBtn ? '' : ' solo'}">${coll ? '▸' : '▾'}</span></div>`;
+  if (!coll) {
+    h += open.map(it => nrow(it, false)).join('');
+    if (done.length) {
+      const dc = PRI_COLL.has('newrdone');
+      h += `<div class="new-sub tg" role="button" tabindex="0" aria-expanded="${!dc}" data-gtog="newrdone"><span>已讀報告 ${done.length}</span><span class="chev">${dc ? '▸' : '▾'}</span></div>` + (dc ? '' : done.map(it => nrow(it, true)).join(''));
+    }
+  }
+  return h + '</div>';
+}
+function markAllNewRead() {
+  const ids = MNEW.filter(it => !CHECKS.includes(it.id)).map(it => it.id);
+  if (!ids.length) return;
+  const before = CHECKS.slice();
+  CHECKS = CHECKS.concat(ids);
+  markTicks(before);
+  renderPri(); renderTabs();
+  return saveChecks();
+}
+/* 今日摘要（優先頁頂部）：待做 = 未完成的待處理文字；今天完成 = 今天勾掉的優先項目、新報告與待處理文字（附時間） */
 function todayHtml() {
   if (!P) return '';
   const t0 = new Date().setHours(0, 0, 0, 0), ct = NOTES._ct || {};
@@ -215,6 +251,7 @@ function todayHtml() {
     else if (Number(x.dt) >= t0) done.push({pi: pi, text: x.t, t: Number(x.dt)});
   }));
   MITEMS.forEach(it => { if (CHECKS.includes(it.id) && Number(ct[it.id]) >= t0) done.push({pi: it.pi, text: it.txt, t: Number(ct[it.id])}); });
+  MNEW.forEach(it => { if (CHECKS.includes(it.id) && Number(ct[it.id]) >= t0) done.push({pi: it.pi, text: `[${it.k}] ${it.s}`, t: Number(ct[it.id])}); });
   const priOpen = MITEMS.filter(it => !CHECKS.includes(it.id)).length;
   /* 「清除」只把清除當下以前完成的項目從這張卡藏起來（NOTES._tclr = ms）；勾選與病患頁的已完成待辦都不動 */
   const clr = Number(NOTES._tclr) || 0, shown = done.filter(r => r.t > clr);
@@ -229,12 +266,13 @@ function renderPri() {
   const el = $('#pri');
   const me = modeEmpty();
   if (me) { el.innerHTML = me; return; }
-  if (!MITEMS.length) { el.innerHTML = todayHtml() + '<div class="empty">目前沒有需要優先處理的項目<small>門檻見「⋯」選單的「優先門檻」</small></div>'; return; }
+  const topBlocks = newReportsHtml() + todayHtml();
+  if (!MITEMS.length) { el.innerHTML = topBlocks + '<div class="empty">目前沒有需要優先處理的項目<small>門檻見「⋯」選單的「優先門檻」</small></div>'; return; }
   const groups = patientGroups(), open = groups.filter(x => !x.done), done = groups.filter(x => x.done);
   /* row: [✓] | bed / name / chart + attending | chips: 生命徵象 (g1) first, then the other colour blocks in fixed order, every row the same */
   const row = x => { const p = P[x.pi] || {}, its = x.its.slice().sort((a, b) => a.g - b.g);
     return `<div class="ck${x.done ? ' done' : ''}" role="checkbox" aria-checked="${x.done}" tabindex="0" data-pi="${Number(x.pi)}"><span class="cbx"></span><span class="idc"><span class="bed">${esc(p.bed)}</span><span class="nm">${esc(p.name)}</span><span class="pmeta">${esc(p.chart || '')}</span><span class="pmeta">${esc(p.vs || '')}</span></span><span class="pchips">${its.map(chipHtml).join('')}</span><button class="go" type="button" data-go="${Number(x.pi)}" aria-label="開啟${U.pt}頁">›</button></div>`; };
-  let h = todayHtml() + `<div class="pg"><span>${done.length} / ${groups.length} 人</span><div class="pgb"><span style="width:${Math.round(done.length / groups.length * 100)}%"></span></div><button class="docb" data-doc="pri" type="button">輸出 Doc</button></div>`;
+  let h = topBlocks + `<div class="pg"><span>${done.length} / ${groups.length} 人</span><div class="pgb"><span style="width:${Math.round(done.length / groups.length * 100)}%"></span></div><button class="docb" data-doc="pri" type="button">輸出 Doc</button></div>`;
   /* 各分組標題是 toggle list：點一下收合 / 展開（收合狀態只在記憶體，鎖定後重置） */
   GROUPS.forEach(g => { const rows = open.filter(x => x.g === g.g);
     if (rows.length) { const c = PRI_COLL.has(g.g);
@@ -256,40 +294,46 @@ function togglePatient(pi) {
 }
 
 function renderAll() {
-  const terms = splitTerms(st.q), m = st.mode;
+  const terms = splitTerms(st.q), m = st.mode, cons = consList();
   renderMbar();
   $('#allh').textContent = `${modeOf(m)[1]} ${modeOf(m)[2]} · 全部${U.pt}`;
   /* one search field for every mode: inside the mode's set (mode B: both zones while a query is typed) */
   st.idx = modeSet(terms.length > 0).filter(i => searchMatch(P[i], terms));
   const me = modeEmpty();
   if (me) { st.idx = []; $('#cards').innerHTML = me; return; }
-  /* lite: one group per attending key (stamp number, else name); the group label is the name seen most often for that key */
-  const lab = {}, cnt = {};
+  /* lite: group by ticked attending key (consulted cross-dept records sit right under their linked ticked VS) */
+  const lab = {}, drSub = {}, cnt = {}, gkOf = {};
   if (m === 'lite') {
-    const tally = {};
-    st.idx.forEach(i => { const p = P[i], k = drKey(p), n = String(p.vs || p.dr || '（未填主治）'); cnt[k] = (cnt[k] || 0) + 1; const t = tally[k] = tally[k] || {}; t[n] = (t[n] || 0) + 1; });
-    Object.keys(tally).forEach(k => { lab[k] = Object.entries(tally[k]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]; });
-    st.idx.sort((a, b) => { const ka = drKey(P[a]), kb = drKey(P[b]); return lab[ka].localeCompare(lab[kb], 'zh-Hant') || ka.localeCompare(kb) || cmpWard(P[a], P[b]) || a - b; });
+    const map = vsKeyMap(P), ticks = new Set(liteTicks()), attBy = new Map(attendingList(P, cons).map(a => [a.key, a]));
+    st.idx.forEach(i => {
+      const p = P[i], k = liteGroupKey(p, ticks, cons, map), a = attBy.get(k);
+      gkOf[i] = k; cnt[k] = (cnt[k] || 0) + 1;
+      if (!lab[k]) { lab[k] = (a && a.name) || String(p.vs || p.dr || '（未填主治）'); drSub[k] = (a && a.dr) || ''; }
+    });
+    st.idx.sort((a, b) => { const ka = gkOf[a], kb = gkOf[b]; return lab[ka].localeCompare(lab[kb], 'zh-Hant') || ka.localeCompare(kb) || cmpWard(P[a], P[b]) || a - b; });
   }
   else st.idx.sort((a, b) => cmpWard(P[a], P[b]) || a - b);   // 第二 → 急診 → 第一 大樓, high ward first
   /* consult: requests whose chart is not in this payload are still listed (as plain lines) so none is missed */
   const inP = new Set(P.map(p => String(p.chart == null ? '' : p.chart).trim()));
-  const orphan = m === 'consult' && !terms.length ? consList().filter(c => !inP.has(String(c && typeof c === 'object' ? c.chart : c).trim())) : [];
+  const orphan = m === 'consult' && !terms.length ? cons.filter(c => !inP.has(String(c && typeof c === 'object' ? c.chart : c).trim())) : [];
   const orphanHtml = orphan.length ? `<div class="sec">不在名單內的會診 ${orphan.length}</div>` + orphan.map(c => { const o = c && typeof c === 'object' ? c : {chart: c};
-    return `<div class="cso"><b>${esc(o.chart)}</b><span>${esc([o.dept, o.from].filter(Boolean).join(' · '))}</span><small>${esc([o.asked, o.req].filter(Boolean).join(' · '))}</small></div>`; }).join('') : '';
+    return `<div class="cso"><b>${esc(o.chart)}</b><span>${esc([o.sec || o.dept, o.vs ? '串接 ' + o.vs : '', o.from ? '原科 ' + o.from : ''].filter(Boolean).join(' · '))}</span><small>${esc([o.reason, o.asked, o.req].filter(Boolean).join(' · '))}</small></div>`; }).join('') : '';
   if (!st.idx.length) { $('#cards').innerHTML = `<div class="empty">沒有符合的${U.pt}</div>` + orphanHtml; return; }
   const by = {};
   ITEMS.forEach(it => { (by[it.pi] = by[it.pi] || []).push(it); });
   let h = '', lastDr = null;
   st.idx.forEach(i => {
     const p = P[i];
-    if (m === 'lite' && drKey(p) !== lastDr) { lastDr = drKey(p); h += `<div class="vh">${esc(lab[lastDr])}<span>${esc(p.dr || '')}</span><em>${cnt[lastDr]}</em></div>`; }
+    if (m === 'lite' && gkOf[i] !== lastDr) { lastDr = gkOf[i]; h += `<div class="vh">${esc(lab[lastDr])}<span>${esc(drSub[lastDr] || '')}</span><em>${cnt[lastDr]}</em></div>`; }
     const all = by[i] || [], have = new Set(all.map(x => x.key));
     const chips = all.filter(x => x.key !== 'CRIT' && x.key !== 'NEW').map(chipHtml).join('');
     const mild = (Array.isArray(p.labs) ? p.labs : []).filter(l => l && l.abn && !have.has(l.l)).map(l => `${esc(l.l)} ${esc(labText(l))}${labArrow(l.l, l.v)}`);
     const r2 = chips + (mild.length ? `<span class="mild">${mild.slice(0, 3).join(' · ')}${mild.length > 3 ? ' +' + (mild.length - 3) : ''}</span>` : '');
-    const dept = !isMH(p) && p.dept ? `<span class="tag t-DEPT">${esc(p.dept)}</span>` : '';   // other internal-medicine departments
-    h += `<div class="pr" role="button" tabindex="0" data-i="${i}"><div class="r1"><span class="bed">${esc(p.bed)}</span><span class="nm">${esc(p.name)}</span><span class="id">${esc(p.chart)}</span><span class="sp"></span>${dept}${tags(p)}</div>${r2 ? `<div class="r2">${r2}</div>` : ''}</div>`;
+    const cs = consForPatient(p, cons);
+    const cTags = cs.map(c => `<span class="tag t-CONS">會診 ${esc(c.sec || '會診')} · ${esc(c.vs || '未指定')}</span>`).join('');
+    const cLines = cs.map(c => `<div class="csn"><b>串接 ${esc(c.vs || '未指定主治')}</b>${c.from ? ` · 原科 ${esc(c.from)}` : ''}${c.reason ? ` — ${esc(c.reason)}` : ''}</div>`).join('');
+    const dept = !isMH(p) && p.dept ? `<span class="tag t-DEPT">${esc(p.dept)}</span>` : '';
+    h += `<div class="pr" role="button" tabindex="0" data-i="${i}"><div class="r1"><span class="bed">${esc(p.bed)}</span><span class="nm">${esc(p.name)}</span><span class="id">${esc(p.chart)}</span><span class="sp"></span>${cTags}${dept}${tags(p)}</div>${r2 ? `<div class="r2">${r2}</div>` : ''}${cLines}</div>`;
   });
   $('#cards').innerHTML = h + orphanHtml;
 }
@@ -393,15 +437,22 @@ function bindStrips(p) {
 }
 
 /* lab grid cell: normal = grey, mildly abnormal = bold + arrow, a priority item = the group's soft colour */
-function labCell(l, it) {
+function labCell(l, it, isTm) {
   const cls = it ? 'p' + ({1: 'v', 2: 'n', 3: 'b', 4: 'a', 5: 'e', 6: 'o'}[it.g] || 'o') : l.abn ? 'mild' : '';
-  return `<div class="lc ${cls}${st.labSel && st.labSel.has(l.l) ? ' sel' : ''}" data-lab="${esc(l.l)}"><div class="l">${esc(l.l)}${l.d ? ' <small>' + esc(l.d) + '</small>' : ''}</div><div class="v">${esc(labText(l))}${labArrow(l.l, l.v)}</div></div>`;
+  const arr = isTm ? (l.abn ? '↑' : '') : labArrow(l.l, l.v);
+  return `<div class="lc ${cls}${st.labSel && st.labSel.has(l.l) ? ' sel' : ''}" data-lab="${esc(l.l)}"><div class="l">${esc(l.l)}${l.d ? ' <small>' + esc(l.d) + '</small>' : ''}</div><div class="v">${esc(labText(l))}${arr}</div></div>`;
 }
 /* WBC arrives per uL ("2900"); the screens show it as 2.9k like the priority chip */
 function labText(l) { const n = l.l === 'WBC' ? fin(l.v) : null; return n == null ? String(l.v) : (n / 1000).toFixed(1) + 'k'; }
-/* ---- whole-admission lab history: p.labh = {label: [t0_min, [[dt_min, value, flag?], ...]]}; minutes are UTC-naive like p.ser ---- */
+/* ---- whole-admission lab + TM history: p.labh = {label: [t0_min, [[dt_min, value, flag?], ...]]}; minutes are UTC-naive ---- */
 const LAB_BAND = {WBC: [4000, 11000], Hb: [12, 17], PLT: [150, 450], Cre: [0.5, 1.3], BUN: [7, 20], ALT: [0, 40], 'T-bil': [0.2, 1.2], INR: [0.8, 1.2],
                   Na: [135, 145], K: [3.5, 5.1], Ca: [8.5, 10.5], pH: [7.35, 7.45], pCO2: [35, 45], HCO3: [22, 26], BE: [-2, 2]};
+function tmBand(ref) {
+  const nums = String(ref || '').match(/\d+(?:\.\d+)?/g);
+  if (!nums || !nums.length) return null;
+  const hi = /\d\s*[-~～]\s*\d/.test(String(ref)) ? +nums[nums.length - 1] : +nums[0];
+  return Number.isFinite(hi) && hi > 0 ? [0, hi] : null;
+}
 function labSeries(p, label) {
   const e = p && p.labh && typeof p.labh === 'object' ? p.labh[label] : null;
   if (!Array.isArray(e) || !Array.isArray(e[1])) return [];
@@ -417,54 +468,82 @@ function labVal(label, v) {
   return String(Math.abs(v) >= 100 ? Math.round(v) : +v.toFixed(2));
 }
 const labFlag = f => f <= -2 ? '↓↓' : f < 0 ? '↓' : f >= 2 ? '↑↑' : f > 0 ? '↑' : '';
-/* one line chart on a shared time axis [t0, t1]: normal band, day grid with MM/DD, abnormal points in red */
-function labChartSVG(label, ser, t0, t1, big) {
+/* one line chart on a shared time axis [t0, t1]: normal band, day grid with MM/DD (or YY/MM/DD), abnormal points in red */
+function labChartSVG(label, ser, t0, t1, big, bandOv) {
   const W = 340, H = big ? 150 : 84, L = 40, R = 334, T = 10, B = 16;
   if (!ser.length) return '';
-  const ys = ser.map(q => labY(label, q.v)), band = LAB_BAND[label];
+  const ys = ser.map(q => labY(label, q.v)), band = LAB_BAND[label] || bandOv;
   let lo = Math.min(...ys), hi = Math.max(...ys);
   if (lo === hi) { lo -= 1; hi += 1; }
   const pd = (hi - lo) * .12; lo -= pd; hi += pd;
   const span = Math.max(t1 - t0, 3600e3), X = t => L + (t - t0) / span * (R - L), Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
   let s = `<svg class="vs" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(label)}">`;
   if (band) { const a = Math.max(band[0], lo), b = Math.min(band[1], hi); if (b > a) s += `<rect class="band" x="${L}" y="${Y(b)}" width="${R - L}" height="${Math.max(0, Y(a) - Y(b))}"/>`; }
-  const days = span / 86400e3, step = Math.max(1, Math.ceil(days / 5)), d0 = new Date(t0); d0.setUTCHours(0, 0, 0, 0);
-  for (let t = d0.getTime(), k = 0; t <= t1; t += 86400e3, k++) {
-    if (t < t0 || k % step) continue;
-    const x = X(t), d = new Date(t);
-    s += `<line class="gl" x1="${x}" x2="${x}" y1="${T - 4}" y2="${H - B}"/><text class="ax" x="${x + 2}" y="${H - 3}">${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}</text>`;
+  const days = span / 86400e3, step = Math.max(1, Math.ceil(days / 5)), withYr = days > 90, d0 = new Date(t0); d0.setUTCHours(0, 0, 0, 0);
+  for (let t = d0.getTime(); t <= t1; t += step * 86400e3) {
+    if (t < t0) continue;
+    const x = X(t), d = new Date(t), lbl = (withYr ? String(d.getUTCFullYear()).slice(-2) + '/' : '') + `${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}`;
+    s += `<line class="gl" x1="${x}" x2="${x}" y1="${T - 4}" y2="${H - B}"/><text class="ax" x="${x + 2}" y="${H - 3}">${lbl}</text>`;
   }
   s += `<text class="ax" x="0" y="${T + 8}">${esc(labVal(label, hi))}</text><text class="ax" x="0" y="${H - B}">${esc(labVal(label, lo))}</text>`;
   if (ser.length > 1) s += `<polyline class="ln" points="${ser.map((q, i) => `${X(q.t)},${Y(ys[i])}`).join(' ')}"/>`;
   ser.forEach((q, i) => { s += `<circle class="dot${q.f ? ' gv' : ''}" cx="${X(q.t)}" cy="${Y(ys[i])}" r="${big ? 3.2 : 2.6}"/>`; });
   return s + '</svg>';
 }
-/* popup: one lab = chart + dated list (newest first); several = their charts side by side on one time axis */
+/* popup: one lab/TM = chart + dated list (newest first); several = their charts side by side on one time axis */
 function openLab(labels) {
   const p = P && st.order[st.cur] != null ? P[st.order[st.cur]] : null; if (!p) return;
   const sers = labels.map(l => [l, labSeries(p, l)]).filter(x => x[1].length);
   if (!sers.length) { toast('沒有歷史資料'); return; }
-  const t1 = Number(D.now), t0 = Math.min(...sers.map(x => x[1][0].t));
-  let h = `<div class="lh"><b>${sers.length === 1 ? esc(sers[0][0]) + ' · 本次住院' : '折線圖 · 本次住院'}</b><button type="button" data-labx>關閉</button></div>`;
+  const tmMap = new Map((Array.isArray(p.tms) ? p.tms : []).filter(x => x && x.l).map(x => [x.l, x]));
+  const t1 = Math.max(Number(D.now), ...sers.map(x => x[1][x[1].length - 1].t)), t0 = Math.min(...sers.map(x => x[1][0].t));
+  const withYr = (t1 - t0) > 90 * 86400e3, anyTm = sers.some(x => tmMap.has(x[0]));
+  const scope = anyTm || withYr ? '歷次紀錄' : '本次住院';
+  const tm0 = sers.length === 1 ? tmMap.get(sers[0][0]) : null;
+  const refSub = tm0 && tm0.r ? ` <small class="sub">（參考 ${esc(tm0.r)}${tm0.u ? ' ' + esc(tm0.u) : ''}）</small>` : '';
+  let h = `<div class="lh"><b>${sers.length === 1 ? esc(sers[0][0]) + ' · ' + scope : '折線圖 · ' + scope}${refSub}</b><button type="button" data-labx>關閉</button></div>`;
   if (sers.length === 1) {
     const [l, ser] = sers[0];
-    h += labChartSVG(l, ser, t0, t1, true) + '<div class="lrs">' + ser.slice().reverse().map(q => `<div class="lr"><span>${esc(fmtT(q.t))}</span><span class="${q.f ? 'gv' : ''}">${esc(labVal(l, q.v))}</span><span class="${q.f ? 'gv' : ''}">${labFlag(q.f)}</span></div>`).join('') + '</div>';
+    h += labChartSVG(l, ser, t0, t1, true, tm0 ? tmBand(tm0.r) : null) + '<div class="lrs">' + ser.slice().reverse().map(q => `<div class="lr"><span>${esc(fmtTD(q.t, withYr))}</span><span class="${q.f ? 'gv' : ''}">${esc(labVal(l, q.v))}</span><span class="${q.f ? 'gv' : ''}">${labFlag(q.f)}</span></div>`).join('') + '</div>';
   } else {
-    sers.forEach(([l, ser]) => { const q = ser[ser.length - 1]; h += `<div class="lm"><div class="lt"><b>${esc(l)}</b><span class="${q.f ? 'gv' : ''}">${esc(labVal(l, q.v))}${labFlag(q.f)}</span></div>${labChartSVG(l, ser, t0, t1, false)}</div>`; });
+    sers.forEach(([l, ser]) => { const q = ser[ser.length - 1], tm = tmMap.get(l); h += `<div class="lm"><div class="lt"><b>${esc(l)}</b><span class="${q.f ? 'gv' : ''}">${esc(labVal(l, q.v))}${labFlag(q.f)}</span></div>${labChartSVG(l, ser, t0, t1, false, tm ? tmBand(tm.r) : null)}</div>`; });
   }
   $('#labb').innerHTML = h; $('#labb').scrollTop = 0; $('#lab').classList.add('on');
 }
 const closeLab = () => $('#lab').classList.remove('on');
+/* strict CSP-safe data URI for the latest CXR thumbnail / zoom viewer (no external URLs, no blob:) */
+function cxrSrc(cxr) {
+  if (!cxr || typeof cxr !== 'object') return '';
+  const m = cxr.m === 'image/webp' || cxr.m === 'image/jpeg' || cxr.m === 'image/png' ? cxr.m : '';
+  const b = typeof cxr.b === 'string' && /^[A-Za-z0-9+/=\s]+$/.test(cxr.b) ? cxr.b.replace(/\s+/g, '') : '';
+  return m && b ? `data:${m};base64,${b}` : '';
+}
+function openCxr(p) {
+  const src = p && cxrSrc(p.cxr);
+  if (!src) return;
+  const dt = p.cxr.dt ? shortStamp(p.cxr.dt) : '';
+  $('#cxrvt').textContent = `${p.bed || ''} ${p.name || ''} · ${p.cxr.i || 'CXR'}${dt ? ' (' + dt + ')' : ''}（點圖縮放）`;
+  $('#cxrvb').innerHTML = `<img src="${src}" alt="CXR">`;
+  $('#cxrv').classList.add('on');
+}
+function closeCxr() {
+  const v = $('#cxrv');
+  if (v) v.classList.remove('on');
+  if ($('#cxrvb')) $('#cxrvb').innerHTML = '';
+  if ($('#cxrvt')) $('#cxrvt').textContent = '';
+}
 /* the lab card of the patient page (re-rendered alone when the chart selection changes) */
 function labCardHtml(p, i) {
   const labs = Array.isArray(p.labs) ? p.labs : [], its = ITEMS.filter(it => it.pi === i), notes = Array.isArray(p.notes) ? p.notes : [];
-  const grid = (names, cols) => { const L = labs.filter(l => l && names.includes(l.l) && l.v); return L.length ? `<div class="lg c${cols}">${L.map(l => labCell(l, its.find(it => it.key === l.l))).join('')}</div>` : ''; };
+  const tms = (Array.isArray(p.tms) ? p.tms : []).filter(x => x && typeof x === 'object' && x.l && x.v);
+  const grid = (names, cols) => { const L = labs.filter(l => l && names.includes(l.l) && l.v); return L.length ? `<div class="lg c${cols}">${L.map(l => labCell(l, its.find(it => it.key === l.l), false)).join('')}</div>` : ''; };
   const hemo = grid(['WBC', 'ANC', 'Hb', 'PLT'], 4), chem = grid(['Cre', 'BUN', 'ALT', 'T-bil', 'INR', 'Na', 'K', 'Ca', 'LDH'], 3);
   const inf = grid(['hsCRP', 'PCT', 'Lactate'], 3), gas = grid(['pH', 'pCO2', 'pO2', 'HCO3', 'BE'], 3);
-  if (!(hemo || chem || inf || gas || notes.length)) return '';
+  const tmGrid = tms.length ? `<div class="lg c3">${tms.map(l => labCell(l, null, true)).join('')}</div>` : '';
+  if (!(hemo || chem || inf || gas || tmGrid || notes.length)) return '';
   const n = st.labSel.size;
   const foot = `<div class="lcf">${st.labMode && n ? `<button type="button" class="go2" data-labgo>產出折線圖 (${n})</button>` : ''}<button type="button" class="${st.labMode ? 'on' : ''}" data-labmode aria-pressed="${st.labMode ? 'true' : 'false'}"><span class="cb2"></span>勾選產出折線圖</button></div>`;
-  return `<h3>檢驗 · 最新值（長按看本次住院）</h3>${hemo ? '<div class="sub2">Hemogram</div>' + hemo : ''}${chem ? '<div class="sub2">Chemistry</div>' + chem : ''}${inf ? '<div class="sub2">Inflammation</div>' + inf : ''}${gas ? `<div class="sub2">Blood gas${p.gv === 'V' ? ' (V)' : p.gv === 'A' ? ' (A)' : ''}</div>` + gas : ''}${notes.length ? `<div class="rd">${notes.map(esc).join(' · ')}</div>` : ''}${foot}`;
+  return `<h3>檢驗 · 最新值（長按看折線圖）</h3>${hemo ? '<div class="sub2">Hemogram</div>' + hemo : ''}${chem ? '<div class="sub2">Chemistry</div>' + chem : ''}${inf ? '<div class="sub2">Inflammation</div>' + inf : ''}${gas ? `<div class="sub2">Blood gas${p.gv === 'V' ? ' (V)' : p.gv === 'A' ? ' (A)' : ''}</div>` + gas : ''}${tmGrid ? '<div class="sub2">Tumor marker</div>' + tmGrid : ''}${notes.length ? `<div class="rd">${notes.map(esc).join(' · ')}</div>` : ''}${foot}`;
 }
 function renderLabCard() { const b = $('#labcard'), i = st.order[st.cur]; if (b && i != null) b.innerHTML = labCardHtml(P[i], i); }
 function toggleLabSel(label) { if (st.labSel.has(label)) st.labSel.delete(label); else st.labSel.add(label); renderLabCard(); }
@@ -487,11 +566,17 @@ function renderPend(i) {
 function renderDetail(i, from) {
   closeNote();   // leave the previous patient's checklist (commit + stop recording)
   const p = P[i];
-  if (from) { st.from = from; st.order = from === 'pri' ? patientsInOrder(MITEMS) : st.idx.slice(); }
-  st.cur = st.order.indexOf(i); hist('#p' + i); stripSel = null; st.labMode = false; st.labSel = new Set(); closeLab();
+  if (from) {
+    st.from = from;
+    if (from === 'pri') {
+      const ord = patientsInOrder(MNEW.filter(x => !CHECKS.includes(x.id)).concat(MITEMS));
+      if (!ord.includes(i)) ord.unshift(i);
+      st.order = ord;
+    } else st.order = st.idx.slice();
+  }
+  st.cur = st.order.indexOf(i); hist('#p' + i); stripSel = null; st.labMode = false; st.labSel = new Set(); closeLab(); closeCxr();
   $('#back').textContent = st.from === 'pri' ? '‹ 優先' : '‹ 全部';
   $('#dt').textContent = `${st.cur + 1} / ${st.order.length}`;
-  const labs = Array.isArray(p.labs) ? p.labs : [], its = ITEMS.filter(it => it.pi === i), notes = Array.isArray(p.notes) ? p.notes : [];
   const wt = p.wt && p.wt.kg != null ? `${esc(p.wt.kg)} kg${p.wt.delta != null ? ` <small>${Number(p.wt.delta) > 0 ? '+' : ''}${esc(p.wt.delta)}</small>` : ''}` : '';
   /* IO: day's input / output in ml, the difference in brackets (1000 ml or more = red, as on the HIS handoff page) */
   const io = p.io && p.io.in != null ? `${esc(p.io.in)} / ${esc(p.io.out)} ml <small${Math.abs(Number(p.io.diff)) > 1000 ? ' class="gv"' : ''}>(${Number(p.io.diff) > 0 ? '+' : ''}${esc(p.io.diff)})</small>` : '';
@@ -502,6 +587,21 @@ function renderDetail(i, from) {
   /* rt = when this record was fetched; a record carried over from the last full run is older than the data stamp */
   const rti = rtInfo(p.rt, D && D.stamp), rtTxt = rti ? `${esc(rti.txt)}${rti.old ? ' <small class="gv">（上次完整更新）</small>' : ''}` : '';
   const props = [[U.chart, esc(p.chart)], ['科別', [esc(p.dept), esc(p.zone)].filter(Boolean).join(' · ')], ['主治', esc(p.vs)], ['入院', esc(p.adm)], ['體重', wt], ['IO 入/出', io], ['UO 尿量（今日累計）', uo], ['標記', tags(p)], ['資料時間', rtTxt]].filter(r => r[1]);
+  /* consultation info block near the top when this record has unreplied MO/HEMA consultations */
+  const cs = consForPatient(p, consList());
+  const consHtml = cs.length ? `<div class="blk consblk"><h3>會診資訊（未回覆 ${cs.length}）</h3>` + cs.map(c => {
+    const meta = [
+      c.sec ? `被會診：${c.sec}` : '',
+      `串接 VS：${c.vs || '未指定（科會診）'}${c.dr ? ' (' + c.dr + ')' : ''}`,
+      c.from ? `原科：${c.from}` : '',
+      c.req ? `申請：${c.req}` : '',
+      c.tel ? `電話：${c.tel}` : '',
+      c.kind ? `類別：${c.kind}` : '',
+      c.due ? `期限：${c.due}` : (c.bgn ? `開立：${c.bgn}` : ''),
+      c.st ? `狀態：${c.st}` : ''
+    ].filter(Boolean).map(esc).join(' · ');
+    return `<div class="cbox"><div class="csmeta">${meta}</div>${c.reason ? `<div class="memo csrsn">${esc(c.reason)}</div>` : '<div class="rd">（無會診摘要內容）</div>'}</div>`;
+  }).join('') + '</div>' : '';
   /* memo block at the top (read first, before vital signs): the PC's text (p.spx, from a local .xlsx / .csv,
      read-only) above the hand-written box; open when either has content */
   const spHand = (NOTES[p.chart] || {}).sp || '';
@@ -511,11 +611,17 @@ function renderDetail(i, from) {
     !!(p.spx || spHand));
   let h = `<div class="dh"><h2 class="ttl"><span class="b">${esc(p.bed)}</span>${esc(p.name)}</h2></div>
   <dl class="props">${props.map(r => `<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('')}</dl>
+  ${consHtml}
   ${spFold}
   <div class="swh">左滑加入待處理，右滑標為已完成（可復原）・長按後上拖下一位、下拖上一位</div>
   <div class="blk" id="pend"></div>
   <div class="blk"><h3>生命徵象 · 72 小時</h3><div id="vsbox"></div><div class="rd" id="read"></div></div>`;
   { const lc = labCardHtml(p, i); if (lc) h += `<div class="blk" id="labcard">${lc}</div>`; }
+  { const csrc = cxrSrc(p.cxr); if (csrc) {
+      const cdt = p.cxr.dt ? shortStamp(p.cxr.dt) : '';
+      h += `<div class="blk"><h3>最新 CXR（點圖放大）</h3><button type="button" class="cxrc" data-cxro="1"><img class="cxri" src="${csrc}" alt="最新 CXR"></button><div class="cxrm"><span>${esc(p.cxr.i || 'CXR')}</span><span>${esc(cdt)}</span></div></div>`;
+    }
+  }
   const objs = a => Array.isArray(a) ? a.filter(x => x && typeof x === 'object') : [];     // a null entry must not break the page
   const micro = p.micro && typeof p.micro === 'object' ? Object.entries(p.micro) : [];
   const nMicro = micro.reduce((n, e) => n + objs(e[1]).length, 0);
@@ -539,15 +645,15 @@ function renderDetail(i, from) {
   /* drugs: the flagged ones (meds) and the other active drugs (others) in one list, boxed by pharmacy category */
   const drugs = objs(p.meds).concat(objs(p.others)), PHARM = ['抗生素', '止痛藥', '抗凝血·抗血小板', '抗癌藥', '類固醇', '升壓劑', '腸胃藥', '其他'];
   /* one grid row per drug: 藥名 (left) | 劑量 | 途徑 | 頻次 | 天數 (right) so every row lines up. dose/route are already split off
-     by the server; the name still carries them at its end, so strip those trailing tokens for display */
+     by the server; the name still carries them at its end, so strip those trailing tokens case-insensitively for display */
   const drugName = m => { const toks = String(m.n || '').split(' '); const tail = [m.route, m.dose].filter(Boolean);
-    while (tail.length && toks.length && toks[toks.length - 1] === tail[0]) { toks.pop(); tail.shift(); }
+    while (tail.length && toks.length && toks[toks.length - 1].toLowerCase() === String(tail[0]).toLowerCase()) { toks.pop(); tail.shift(); }
     return toks.join(' ').trim() || String(m.n || ''); };
   const drugLi = m => `<div class="dr"><span class="dn">${esc(drugName(m))}</span><span class="dq">${esc(m.dose || '')}</span><span class="dt">${esc(m.route || '')}</span><span class="dfq">${m.freq ? esc(m.freq) : ''}</span><span class="dd">${m.d ? 'D' + esc(m.d) : ''}</span></div>`;
   const drugHd = '<div class="dr dh2"><span class="dn">藥名</span><span class="dq">劑量</span><span class="dt">途徑</span><span class="dfq">頻次</span><span class="dd">天數</span></div>';
   const drugBoxes = PHARM.map(c => { const L = drugs.filter(m => (PHARM.includes(m.cat) ? m.cat : '其他') === c);   // unknown category -> 其他, never dropped
     return L.length ? cbox(c, L.length, `<div class="dgrid">${drugHd}${L.map(drugLi).join('')}</div>`) : ''; }).join('');
-  /* 報告 (relay_config "reports"): p.rep = {tm, img, path, endo}; final ones carry text, others are listed only */
+  /* 報告 (relay_config "reports"): p.rep = {img, path, endo} (tumor markers now live in the top lab card) */
   const rep = p.rep && typeof p.rep === 'object' ? p.rep : null, rd = d => esc(String(d || '').replace(/^20(\d\d)\//, '$1/'));
   const repRow = (r, body) => {
     const it = `<span class="it">${esc(r.i)}${r.f ? '' : ' <small>未完成</small>'}</span>`;
@@ -556,21 +662,17 @@ function renderDetail(i, from) {
   };
   let repHtml = '', repN = 0;
   if (rep) {
-    const tm = objs(rep.tm), img = objs(rep.img), by = new Map();
+    const img = objs(rep.img);
     const path = objs(rep.path).map(r => Object.assign({k: 'path'}, r)).concat(objs(rep.endo).map(r => Object.assign({k: 'endo'}, r)))
       .sort((a, b) => String(b.d || '').localeCompare(String(a.d || '')));        // pathology + GI endoscopy, newest first
-    tm.forEach(r => { const k = String(r.i || ''); if (!by.has(k)) by.set(k, []); by.get(k).push(r); });
-    const tmRows = [...by.entries()].map(([k, rows]) => `<div class="mr"><span class="st">${esc(k)}</span><span class="it">${rows.slice(0, 6).map(r =>
-      r.v != null ? `<b${r.h ? ' class="hi"' : ''}>${esc(r.v)}${r.h ? '↑' : ''}</b> <small>${rd(r.d)}</small>` : `<small>${rd(r.d)}${r.f ? '' : ' 未完成'}</small>`).join(' · ')}${rows[0] && rows[0].r ? `<small class="ref">參考 ${esc(rows[0].r)}${rows[0].u ? ' ' + esc(rows[0].u) : ''}</small>` : ''}</span></div>`).join('');
     const imgRows = img.map(r => repRow(r, r.imp || r.t ? (r.imp ? `<b>Impression</b>\n${esc(r.imp)}\n\n` : '') + esc(r.t || '') : '')).join('');
     const pathRows = path.map(r => repRow(r, r.t ? (r.s ? `<b>${esc(r.s)}</b>\n` : '') + (r.no ? `<small>${esc(r.no)}</small>\n` : '') + esc(r.t) : '')).join('');
-    repN = tm.length + img.length + path.length;
-    repHtml = cbox('腫瘤指標', tm.length, tmRows ? `<div class="cm">${tmRows}</div>` : '')
-            + cbox('影像報告', img.length, imgRows ? `<div class="cm">${imgRows}</div>` : '')
+    repN = img.length + path.length;
+    repHtml = cbox('重點影像（CT / MRI / 核醫 / PET）', img.length, imgRows ? `<div class="cm">${imgRows}</div>` : '')
             + cbox('病理 / 內視鏡報告', path.length, pathRows ? `<div class="cm">${pathRows}</div>` : '');
   }
   h += fold('培養（7 天）', nMicro ? nMicro + ' 筆' : '', cx, false)
-     + fold('報告（腫瘤指標 / 影像 / 病理）', repN ? repN + ' 筆' : '', repHtml, false)
+     + fold('報告（重點影像 / 病理）', repN ? repN + ' 筆' : '', repHtml, false)
      + fold('今日檢驗 / 影像', today.length, today.map(t => `<div class="row">${esc(t)}</div>`).join(''), false)
      + fold('目前處方', drugs.length, drugBoxes, true)
      + fold('交班與交代事項', '', p.memo ? `<div class="memo">${esc(p.memo)}</div>` : '', true)
@@ -592,7 +694,7 @@ function renderDetail(i, from) {
 }
 function go(d){const n=st.cur+d;if(n<0||n>=st.order.length)return;renderDetail(st.order[n])}
 /* back to the tab the patient was opened from, at the row that was opened; a newer payload that arrived meanwhile is applied now */
-function closeDetail(){closeNote();closeLab();$('#detail').style.display='none';document.body.style.overflow='';hist('');
+function closeDetail(){closeNote();closeLab();closeCxr();$('#detail').style.display='none';document.body.style.overflow='';hist('');
  const from=st.from;let pi=st.order[st.cur];
  if(PENDING){const chart=(P[pi]||{}).chart,d=PENDING;PENDING=null;applyData(d);pi=P.findIndex(x=>x.chart===chart)}   // new data: find the patient again by chart number
  showTab(from);
@@ -618,13 +720,17 @@ document.addEventListener('click',e=>{
  const z=t.closest('[data-z]');if(z){st.zs=z.dataset.z==='o'?'o':'i';saveZs(st.zs);st.q='';$('#q').value='';refreshMode();renderTabs();renderPri();renderAll();return}
  if(t.closest('[data-ltog]')){st.ltOpen=!(st.ltOpen==null?!liteTicks().length:st.ltOpen);renderMbar();return}
  const lk=t.closest('[data-lk]');if(lk){if(st.ltOpen==null)st.ltOpen=true;const k=lk.dataset.lk,cur=liteTicks();setLite(cur.includes(k)?cur.filter(x=>x!==k):cur.concat([k]));return}
- const la=t.closest('[data-lall]');if(la){if(st.ltOpen==null)st.ltOpen=true;setLite(la.dataset.lall==='1'?attendingList(P).map(a=>a.key):[]);return}
+ const la=t.closest('[data-lall]');if(la){if(st.ltOpen==null)st.ltOpen=true;setLite(la.dataset.lall==='1'?attendingList(P,consList()).map(a=>a.key):[]);return}
+ if(t.closest('[data-cxrx]')||t.id==='cxrv'||t.id==='cxrvb'){closeCxr();return}
+ const cxi=t.closest('#cxrvb img');if(cxi){cxi.classList.toggle('zm');return}
+ if(t.closest('[data-cxro]')){if(st.order[st.cur]!=null)openCxr(P[st.order[st.cur]]);return}
  if(t.closest('[data-labx]')||t.id==='lab'){closeLab();return}
  const lmd=t.closest('[data-labmode]');if(lmd){st.labMode=!st.labMode;if(!st.labMode)st.labSel=new Set();renderLabCard();return}
  const lgo=t.closest('[data-labgo]');if(lgo){openLab([...st.labSel]);return}
  const lct=t.closest('.lc[data-lab]');if(lct&&st.labMode){toggleLabSel(lct.dataset.lab);return}
  const dcb=t.closest('[data-doc]');if(dcb){exportDoc(dcb.dataset.doc);return}
- const gt=t.closest('[data-gtog]');if(gt){const k=gt.dataset.gtog==='done'?'done':+gt.dataset.gtog;if(PRI_COLL.has(k))PRI_COLL.delete(k);else PRI_COLL.add(k);renderPri();return}
+ const nall=t.closest('[data-newall]');if(nall){e.stopPropagation();markAllNewRead();return}
+ const gt=t.closest('[data-gtog]');if(gt){const raw=gt.dataset.gtog,k=/^\d+$/.test(raw)?+raw:raw;if(PRI_COLL.has(k))PRI_COLL.delete(k);else PRI_COLL.add(k);renderPri();return}
  const tcl=t.closest('[data-tclr]');if(tcl){NOTES._tclr=Date.now();saveNotes();renderPri();return}
  const gb=t.closest('[data-go]');if(gb){renderDetail(+gb.dataset.go,'pri');return}
  const ck=t.closest('.ck');if(ck){if(ck.dataset.pi!==undefined)togglePatient(+ck.dataset.pi);else toggleCheck(ck.dataset.id);return}
@@ -640,7 +746,7 @@ $('#q').addEventListener('input',e=>{if(!P)return;st.q=e.target.value;renderAll(
 $('#back').onclick=closeDetail;
 /* tick rows and patient rows are plain elements: Enter / Space on a focused one acts like a tap */
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.ck,.pr,.ltr')){e.preventDefault();e.target.click()}});
-window.addEventListener('keydown',e=>{if($('#detail').style.display!=='block')return;if(e.key==='ArrowLeft')go(-1);if(e.key==='ArrowRight')go(1);if(e.key==='Escape')closeDetail()});
+window.addEventListener('keydown',e=>{if($('#cxrv').classList.contains('on')&&e.key==='Escape'){closeCxr();return}if($('#lab').classList.contains('on')&&e.key==='Escape'){closeLab();return}if($('#detail').style.display!=='block')return;if(e.key==='ArrowLeft')go(-1);if(e.key==='ArrowRight')go(1);if(e.key==='Escape')closeDetail()});
 
 /* ================= screens ================= */
 function show(id) {
@@ -1262,9 +1368,10 @@ async function start(d) {
   $('#q').value = '';
   REQ_MSG = '';
   ITEMS = priorityItems(P);
+  NEW_ITEMS = allNewReportItems(P);
   const ticks = await loadChecks();
   if (!D) return;                                         // locked while the ticks were loading
-  CHECKS = pruneChecks(ticks, ITEMS);                     // against the items as they are now (a sync may have replaced the data meanwhile)
+  CHECKS = pruneChecks(ticks, ITEMS.concat(NEW_ITEMS));   // against priority + today's new report items
   NOTES = await loadNotes();                              // 待辦 notes: sealed with the same keys as the ticks
   if (!D) return;                                         // locked while the notes were loading
   refreshMode();                                          // the Lite ticks are in the notes
@@ -1289,8 +1396,8 @@ function lock() {
   if (KEK) KEK.fill(0);
   if (AUTH) AUTH.fill(0);
   KEYS = null; KEK = null; AUTH = null; USER = null; LOGIN_KEY = null; D = null; P = null; PENDING = null;
-  closeLab(); applyUi(null);                                          // wording goes back to the neutral labels with the data
-  ITEMS = []; MITEMS = []; CHECKS = []; REQ_SENDING = false;
+  closeLab(); closeCxr(); applyUi(null);                              // wording goes back to the neutral labels with the data
+  ITEMS = []; NEW_ITEMS = []; MITEMS = []; MNEW = []; CHECKS = []; PRI_COLL = new Set(); REQ_SENDING = false;
   NOTES = {}; UNDO = null; NOTE_I = -1; SW0 = null; clearTimeout(NOTE_T); NOTE_T = null; SW_CHART = null;
   if (REC) { try { REC.stop(); } catch (e) { /* ignore */ } }   // onstop sees the new session and keeps nothing
   REC = null; RECCHUNKS = [];
