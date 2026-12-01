@@ -49,7 +49,7 @@ let ITEMS = [];       // priority items for the current data (logic.js priorityI
 let NEW_ITEMS = [];   // today's newly signed-off lab / culture / TM / imaging / pathology / CXR items, memory only
 let CHECKS = [];      // ticked item ids in tick order, memory only; stored encrypted (see loadChecks / saveChecks)
 let BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};   // inputs of logic.js pickBanner
-const APP_V = 'v68';   // keep equal to SHELL_V in sw.js
+const APP_V = 'v69';   // keep equal to SHELL_V in sw.js
 const NOTE_INFO = 'oncall-notes-v1';   // subkey label for the to-do notes and the audio (crypto.js sealBytes)
 let NOTES = {};       // {chart: {todo: bool, items: [{id, t, done}], audio: [{id, ts, s, mime}]}}; memory only, stored sealed
 let UNDO = null;      // last 「待辦」 change {chart, before} for the 復原 button
@@ -83,8 +83,8 @@ function applyUi(ui) {
 }
 /* v66 modes, picked on the #modes screen after every unlock (logic.js modeIdx decides who is in each). The choice is not
  * sensitive: kept in localStorage 'beacon-mode' (v60 values migrate: night -> im, second -> second, plain -> picker) */
-const MODES = [['im', 'A', '內科總值', '13 個內科 · 完整資料 · Q4H'], ['second', 'B', '次專科二線', 'MO / HEMA · {zi} / {zo}'],   // zone words come from the payload (fmtU)
-               ['lite', 'C', '平日 Lite', '勾選主治 · MO / HEMA · Q2H'], ['consult', 'D', '會診', 'MO / HEMA 未回覆會診']];
+const MODES = [['im', 'A', '內科總值', '13 個內科 · {duty}日 Q4H'], ['second', 'B', '次專科二線', 'MO / HEMA · {zi} / {zo} · {duty}日 Q4H'],   // wording rides in payload (fmtU)
+               ['lite', 'C', '平日 Lite', '勾選主治 · 平日 07·12·15 + 會診'], ['consult', 'D', '會診', 'MO / HEMA 未回覆會診 · 10·13·17']];
 const modeOf = id => MODES.find(m => m[0] === id) || MODES[0];
 const loadMode = () => { try { return migrateMode(localStorage.getItem('beacon-mode')); } catch (e) { return ''; } };
 const saveMode = m => { try { localStorage.setItem('beacon-mode', m); } catch (e) { /* private mode */ } };
@@ -94,7 +94,7 @@ const saveZs = z => { try { localStorage.setItem('beacon-zone', z === 'o' ? 'o' 
 const zoneWord = () => st.zs === 'o' ? U.zo : U.zi;
 const newSt = () => ({tab: 'pri', zs: loadZs(), q: '', mode: loadMode() || 'im', idx: [], cur: -1, from: 'pri', order: [], labMode: false, labSel: new Set(), ltOpen: null});
 let st = newSt();
-const SCHED = '內科全部 Q4H（01·05·09·13·17·21），MO/HEMA Q2H';
+const SCHED = '總值／二線：{duty}日 Q4H｜平日 Lite：平日 07·12·15｜會診：10·13·17';
 /* English outlined labels only (no Chinese on a patient): CRIT NEW DNR EOL; NF is expressed by the ANC chip */
 function tags(p) {
   let h = '';
@@ -836,13 +836,19 @@ function renderMeta() {
   parts.push(`<button id="rq" class="rq" type="button"${busy ? ' disabled' : ''}>${busy ? '等待更新…' : '請更新'}</button>`);   // every day (v66: no duty-day gating)
   $('#meta').innerHTML = parts.join('');
   const lines = [];
-  /* the other departments refresh with the full run only (Q4H): say how old they are when the data stamp is newer */
-  if (nOther && typeof D.full_stamp === 'string' && D.full_stamp && D.full_stamp !== D.stamp && (st.mode === 'im' || st.mode === 'consult')) {
+  const ms = D && D.mode_stamps && typeof D.mode_stamps === 'object' ? D.mode_stamps : null;
+  if (ms) {
+    const segs = [];
+    if (st.mode === 'im' && ms.im && ms.im !== D.stamp) segs.push('總值庫 ' + shortStamp(clip(ms.im)));
+    if ((st.mode === 'second' || st.mode === 'lite') && ms.mh && ms.mh !== D.stamp) segs.push('MO/HEMA ' + shortStamp(clip(ms.mh)));
+    if ((st.mode === 'consult' || st.mode === 'lite') && ms.cons && ms.cons !== D.stamp) segs.push('會診 ' + shortStamp(clip(ms.cons)));
+    if (segs.length) lines.push('各庫更新：' + segs.join(' · '));
+  } else if (nOther && typeof D.full_stamp === 'string' && D.full_stamp && D.full_stamp !== D.stamp && (st.mode === 'im' || st.mode === 'consult')) {
     const fa = stampAgeH(D.full_stamp, Date.now());
     lines.push(`其他內科資料 ${shortStamp(clip(D.full_stamp))}${fa != null && fa >= 1 ? `（${Math.floor(fa)} 小時前）` : ''}`);
   }
   if (STATUS && STATUS.ok === false && STATUS.msg) lines.push('電腦回報：' + clip(STATUS.msg, 80));
-  lines.push('排程：' + SCHED);
+  lines.push('排程：' + fmtU(SCHED));
   if (REQ_MSG) lines.push(REQ_MSG);
   if (AUTH_BAD) lines.push(AUTH_MSG);
   if (NOTE) lines.push(NOTE);
