@@ -11,7 +11,6 @@
 <meta name="theme-color" content="#F5F4EE" media="(prefers-color-scheme: light)">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="icon" href="icon-192.png" type="image/png">
 <title>Beacon</title>
 <style>
@@ -477,10 +476,24 @@ details.tg .in{padding:0 0 12px 8px}
 .cxrvb{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;display:flex;align-items:center;justify-content:center;padding:0 8px calc(16px + env(safe-area-inset-bottom))}
 .cxrvb img{max-width:100%;max-height:100%;object-fit:contain;transition:transform .15s}
 .cxrvb img.zm{max-width:none;max-height:none;width:185vw}
-</style></head><body>
-<div id="boot"><img class="logo" src="icon.svg" alt="" width="64" height="64"><p id="bt">載入中…</p><button id="bretry" type="button" class="lnk" style="display:none">重試</button></div>
 
-<div id="setup" class="pane" style="display:none"><img class="logo" src="icon.svg" alt="" width="64" height="64"><h2 data-t="{duty}">Beacon</h2><p class="sub">首次使用</p>
+/* ---- v70 first page: cityscape backdrop behind boot / setup / pending / login (body.gate is set by show() in app.js) ---- */
+body.gate::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:linear-gradient(180deg,rgba(8,11,14,.15) 0%,rgba(8,11,14,.55) 45%,rgba(8,11,14,.85) 100%),url(bg.webp) center 35%/cover no-repeat #0B0F12}
+body.gate .pane,body.gate #boot,body.gate #foot{position:relative;z-index:1}
+body.gate .logo{width:80px;height:80px;border-radius:20px;box-shadow:0 6px 22px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.18)}
+body.gate #boot,body.gate .pane .sub,body.gate .wait,body.gate #lsys{color:#B9C1C7}
+body.gate .pane h2,body.gate .code{color:#F4F6F7;text-shadow:0 2px 12px rgba(0,0,0,.6)}
+body.gate .pane input{background:rgba(255,255,255,.93);border-color:rgba(255,255,255,.35)}
+body.gate .pane button{background:#F4F6F7;color:#0B0F12}
+body.gate .pane button.ghost{background:rgba(255,255,255,.12);color:#F4F6F7;border:1px solid rgba(255,255,255,.35)}
+body.gate .pane button.lnk,body.gate #boot .lnk{background:none;color:#F2B544}
+body.gate .msg,body.gate #lsys .note{color:#FF9F8F}
+body.gate .spin{border-color:rgba(255,255,255,.25);border-top-color:#F2B544}
+body.gate .lo{background:rgba(255,255,255,.12);color:#C9CFD4;border-color:rgba(255,255,255,.3)}
+</style></head><body class="gate">
+<div id="boot"><img class="logo" src="icon-192.png" alt="" width="64" height="64"><p id="bt">載入中…</p><button id="bretry" type="button" class="lnk" style="display:none">重試</button></div>
+
+<div id="setup" class="pane" style="display:none"><img class="logo" src="icon-192.png" alt="" width="64" height="64"><h2 data-t="{duty}">Beacon</h2><p class="sub">首次使用</p>
 <form id="sf" autocomplete="off">
 <input id="su" type="text" placeholder="帳號" autocomplete="username" autocapitalize="off" spellcheck="false" required>
 <input id="sn" type="text" placeholder="顯示姓名（給管理者核對）" maxlength="20" required>
@@ -495,7 +508,7 @@ details.tg .in{padding:0 0 12px 8px}
 <div id="sm" class="msg"></div>
 <button id="sx" type="button" style="display:none">再按一次 Face ID 完成登記</button></div>
 
-<div id="pending" class="pane" style="display:none"><img class="logo" src="icon.svg" alt="" width="64" height="64"><h2>等待核可</h2>
+<div id="pending" class="pane" style="display:none"><img class="logo" src="icon-192.png" alt="" width="64" height="64"><h2>等待核可</h2>
 <p class="sub">請在院內電腦執行 approve，核對此 6 碼</p>
 <div id="pcode" class="code"></div><div id="pacct" class="sub"></div>
 <div class="wait"><i class="spin"></i><span id="pm"></span></div>
@@ -503,7 +516,7 @@ details.tg .in{padding:0 0 12px 8px}
 <button id="pchk" type="button" class="ghost">立即檢查</button>
 <button id="pcan" type="button" class="ghost">取消登記</button></div>
 
-<div id="login" class="pane" style="display:none"><img class="logo" src="icon.svg" alt="" width="64" height="64"><h2 data-t="{duty}">Beacon</h2><p class="sub" id="lsub"></p>
+<div id="login" class="pane" style="display:none"><img class="logo" src="icon-192.png" alt="" width="64" height="64"><h2 data-t="{duty}">Beacon</h2><p class="sub" id="lsub"></p>
 <div id="lx"><button id="fx" type="button">以 Face ID 開啟</button></div>
 <form id="lf" autocomplete="on">
 <input id="lu" name="username" type="text" placeholder="帳號" autocomplete="username" autocapitalize="off" spellcheck="false" required>
