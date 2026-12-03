@@ -55,6 +55,41 @@
     ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(ex, y + 20 * s); ctx.lineTo(ex - d * 30 * s, y + 130 * s); ctx.closePath(); ctx.fill();
   }
 
+  /* hologram companion: an original translucent figure of scanlines, flicker and the odd glitch (photo coordinates) */
+  var JX = 340, JY = 1060, JS = 2, jg = 0, nextG = 4, MOTES = [];
+  for (var mi = 0; mi < 16; mi++) MOTES.push({x: R(-50, 50), y: R(-340, 0), v: R(14, 40)});
+  function joiPath() {
+    ctx.beginPath(); ctx.moveTo(-6, -308); ctx.lineTo(-34, -288); ctx.quadraticCurveTo(-42, -240, -18, -205);
+    ctx.quadraticCurveTo(-34, -150, -62, -14); ctx.quadraticCurveTo(-30, 2, 0, -8); ctx.quadraticCurveTo(30, -16, 62, -14);
+    ctx.quadraticCurveTo(34, -150, 18, -205); ctx.quadraticCurveTo(42, -240, 34, -288); ctx.lineTo(6, -308); ctx.closePath();
+  }
+  function joiFigure(gr) {
+    ctx.fillStyle = gr; joiPath(); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, -332, 22, 0, 6.2832); ctx.fill();
+    ctx.save(); joiPath(); ctx.clip();
+    ctx.fillStyle = 'rgba(255,255,255,.3)';
+    for (var y = -340; y < 10; y += 4) ctx.fillRect(-80, y + (T * 30) % 4, 160, 1.4);
+    ctx.fillStyle = 'rgba(255,255,255,.4)'; ctx.fillRect(-80, -340 + (T * 80) % 350, 160, 5);
+    ctx.restore();
+    ctx.shadowBlur = 12; ctx.shadowColor = '#ff7ad0'; ctx.strokeStyle = 'rgba(255,170,230,.85)'; ctx.lineWidth = 1.3;
+    joiPath(); ctx.stroke(); ctx.beginPath(); ctx.arc(0, -332, 22, 0, 6.2832); ctx.stroke();
+    ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,160,225,.6)'; ctx.lineWidth = 1.4;
+    var sw = Math.sin(T * 1.3) * 10;
+    for (var h = 0; h < 4; h++) { ctx.beginPath(); ctx.moveTo(-14 + h * 4, -350); ctx.bezierCurveTo(-40 + sw + h * 6, -330, -34 - sw, -290 + h * 8, -44 + sw * 0.6, -250 + h * 14); ctx.stroke(); }
+  }
+  function joi(dt) {
+    jg -= dt; nextG -= dt; if (nextG <= 0) { jg = 0.18; nextG = R(3, 7); }
+    var fl = 0.78 + 0.22 * Math.sin(T * 7) * Math.sin(T * 3.1); if (jg > 0) fl *= 0.55 + Math.random() * 0.6;
+    ctx.save(); ctx.translate(JX, JY + Math.sin(T * 0.9) * 8); ctx.scale(JS, JS); ctx.globalAlpha = Math.max(0.12, fl * 0.8);
+    var gr = ctx.createLinearGradient(0, -350, 0, 0);
+    gr.addColorStop(0, 'rgba(255,110,200,.55)'); gr.addColorStop(0.6, 'rgba(170,140,255,.4)'); gr.addColorStop(1, 'rgba(90,240,255,.28)');
+    var bands = jg > 0 ? [[-370, -250, R(-14, 14)], [-250, -120, R(-14, 14)], [-120, 12, R(-14, 14)]] : [[-370, 12, 0]];
+    bands.forEach(function (b) { ctx.save(); ctx.beginPath(); ctx.rect(-150, b[0], 300, b[1] - b[0]); ctx.clip(); ctx.translate(b[2], 0); joiFigure(gr); ctx.restore(); });
+    ctx.fillStyle = 'rgba(120,240,255,.7)';
+    for (var i = 0; i < MOTES.length; i++) { var m = MOTES[i]; m.y -= m.v * dt; if (m.y < -360) { m.y = 0; m.x = R(-50, 50); } ctx.fillRect(m.x, m.y, 2, 2); }
+    ctx.restore();
+  }
+
   function draw(dt) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
@@ -83,6 +118,7 @@
       beam(s.x, s.y, s.d, s.s, 0.22); glow(s.x, s.y, 12 * s.s, '255,240,220', 0.8);
       ctx.fillStyle = Math.sin(T * 5 + i) > 0 ? 'rgba(255,60,60,.9)' : 'rgba(255,60,60,.2)'; ctx.fillRect(s.x - s.d * 8 * s.s, s.y, 3, 3);
     }
+    joi(dt);
     glow(492, 783, 34 + Math.sin(T * 2.4) * 8, '170,230,255', 0.45);
     ctx.restore();
     ctx.strokeStyle = 'rgba(170,215,255,.2)'; ctx.lineWidth = 1; ctx.beginPath();
