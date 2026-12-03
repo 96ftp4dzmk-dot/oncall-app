@@ -478,8 +478,12 @@ details.tg .in{padding:0 0 12px 8px}
 .cxrvb img.zm{max-width:none;max-height:none;width:185vw}
 
 /* ---- v70 first page: cityscape backdrop behind boot / setup / pending / login (body.gate is set by show() in app.js) ---- */
-body.gate::before{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:linear-gradient(180deg,rgba(8,11,14,.15) 0%,rgba(8,11,14,.55) 45%,rgba(8,11,14,.85) 100%),url(bg.webp) center 35%/cover no-repeat #0B0F12}
+#fx{position:fixed;inset:0;width:100%;height:100%;z-index:0;display:none;pointer-events:none}
+body.gate #fx{display:block}
+body.gate::after{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.12) 0 1px,transparent 1px 3px),radial-gradient(ellipse at 50% 42%,rgba(4,8,12,0) 35%,rgba(4,8,12,.6) 100%)}
 body.gate .pane,body.gate #boot,body.gate #foot{position:relative;z-index:1}
+body.gate .pane{margin:16vh auto 0;padding:22px 20px 20px;background:rgba(5,9,14,.42);border:1px solid rgba(110,240,255,.2);border-radius:18px;-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
+body.gate #boot{margin-top:30vh;padding-top:0}
 body.gate .logo{width:80px;height:80px;border-radius:20px;box-shadow:0 6px 22px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.18)}
 body.gate #boot,body.gate .pane .sub,body.gate .wait,body.gate #lsys{color:#B9C1C7}
 body.gate .pane h2,body.gate .code{color:#F4F6F7;text-shadow:0 2px 12px rgba(0,0,0,.6)}
@@ -492,7 +496,7 @@ body.gate .spin{border-color:rgba(255,255,255,.25);border-top-color:#F2B544}
 body.gate .lo{background:rgba(255,255,255,.12);color:#C9CFD4;border-color:rgba(255,255,255,.3)}
 .czr{display:none}
 .cz svg{display:inline-block;vertical-align:-.1em;margin-right:.12em;fill:currentColor}
-</style></head><body class="gate">
+</style></head><body class="gate"><canvas id="fx" aria-hidden="true"></canvas>
 <div id="boot"><img class="logo" src="icon-192.png" alt="" width="64" height="64"><p id="bt">載入中…</p><button id="bretry" type="button" class="lnk" style="display:none">重試</button></div>
 
 <div id="setup" class="pane" style="display:none"><img class="logo" src="icon-192.png" alt="" width="64" height="64"><h2 data-t="{duty}">Beacon</h2><p class="sub">首次使用</p>
@@ -563,5 +567,6 @@ body.gate .lo{background:rgba(255,255,255,.12);color:#C9CFD4;border-color:rgba(2
 <script src="crypto.js"></script>
 <script src="logic.js"></script>
 <script src="store.js"></script>
+<script src="fx.js"></script>
 <script src="app.js"></script>
 </body></html>

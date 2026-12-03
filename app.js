@@ -49,7 +49,7 @@ let ITEMS = [];       // priority items for the current data (logic.js priorityI
 let NEW_ITEMS = [];   // today's newly signed-off lab / culture / TM / imaging / pathology / CXR items, memory only
 let CHECKS = [];      // ticked item ids in tick order, memory only; stored encrypted (see loadChecks / saveChecks)
 let BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};   // inputs of logic.js pickBanner
-const APP_V = 'v73';   // keep equal to SHELL_V in sw.js
+const APP_V = 'v74';   // keep equal to SHELL_V in sw.js
 const NOTE_INFO = 'oncall-notes-v1';   // subkey label for the to-do notes and the audio (crypto.js sealBytes)
 let NOTES = {};       // {chart: {todo: bool, items: [{id, t, done}], audio: [{id, ts, s, mime}]}}; memory only, stored sealed
 let UNDO = null;      // last 「待辦」 change {chart, before} for the 復原 button
@@ -793,7 +793,9 @@ if (CZ_ON) {
 function show(id) {
   ['#boot', '#setup', '#pending', '#login', '#modes', '#list'].forEach(s => { $(s).style.display = s === id ? '' : 'none'; });
   $('#foot').style.display = id === '#list' || id === '#modes' ? 'none' : '';
-  document.body.classList.toggle('gate', id === '#boot' || id === '#setup' || id === '#pending' || id === '#login');   // v70: cityscape backdrop on the first screens
+  const gate = id === '#boot' || id === '#setup' || id === '#pending' || id === '#login';
+  document.body.classList.toggle('gate', gate);   // first-page look (CSS) + animated scene (fx.js)
+  if (window.BeaconFx) window.BeaconFx.set(gate);
   if (id !== '#pending') stopGrantPoll();
 }
 /* v66 mode picker: shown after every unlock and from the header button; the last chosen mode is highlighted */
