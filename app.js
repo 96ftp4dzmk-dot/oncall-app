@@ -49,7 +49,7 @@ let ITEMS = [];       // priority items for the current data (logic.js priorityI
 let NEW_ITEMS = [];   // today's newly signed-off lab / culture / TM / imaging / pathology / CXR items, memory only
 let CHECKS = [];      // ticked item ids in tick order, memory only; stored encrypted (see loadChecks / saveChecks)
 let BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};   // inputs of logic.js pickBanner
-const APP_V = 'v76';   // keep equal to SHELL_V in sw.js
+const APP_V = 'v77';   // keep equal to SHELL_V in sw.js
 const NOTE_INFO = 'oncall-notes-v1';   // subkey label for the to-do notes and the audio (crypto.js sealBytes)
 let NOTES = {};       // {chart: {todo: bool, items: [{id, t, done}], audio: [{id, ts, s, mime}]}}; memory only, stored sealed
 let UNDO = null;      // last 「待辦」 change {chart, before} for the 復原 button
@@ -757,19 +757,31 @@ const CZ_ON = !/[?&]plain\b/.test(location.search);
 const CZ_T = new Map();
 function czSeed(k) { let s = CZ_T.get(k); if (s === undefined) { s = crypto.getRandomValues(new Uint32Array(1))[0]; CZ_T.set(k, s); } return s; }
 function czRng(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 2 ** 32; }; }
-function czGlyph(ch) {
+function czRects(ch) {
   const gw = /\d/.test(ch) ? 3 : /[A-Za-z]/.test(ch) ? 4 : ch.codePointAt(0) > 0x2FFF ? 5 : 3, gh = 5;
   const r = czRng(czSeed('g' + ch)), ops = [0, 0, .3, .65, 1];
   let q = '', on = 0;
   for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const o = ops[Math.floor(r() * ops.length)]; if (o) { on++; q += `<rect x="${x + .1}" y="${y + .1}" width=".8" height=".8" rx=".12" fill-opacity="${o}"/>`; } }
   if (on < 3) q += '<rect x=".1" y=".1" width=".8" height=".8"/>';
+  return {gw, gh, q};
+}
+function czGlyph(ch) {
+  const g = czRects(ch);
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('viewBox', `0 0 ${gw} ${gh}`); s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false');
-  s.style.cssText = `height:.9em;width:${(gw / gh * .9).toFixed(2)}em`;
-  s.innerHTML = q;
+  s.setAttribute('viewBox', `0 0 ${g.gw} ${g.gh}`); s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false');
+  s.style.cssText = `height:.9em;width:${(g.gw / g.gh * .9).toFixed(2)}em`;
+  s.innerHTML = g.q;
   return s;
 }
-function czBlocks(s) { let o = ''; for (const ch of s) o += /\s/.test(ch) ? ' ' : String.fromCharCode(0x25A0 + Math.floor(czRng(czSeed('p' + ch))() * 96)); return o; }
+/* an input's hint text cannot hold graphics: blank it and paint the token-grid glyphs as its background while it is empty */
+function czPh(n) {
+  let x = 0, body = '';
+  for (const ch of n.placeholder) { if (/\s/.test(ch)) { x += 6; continue; } const g = czRects(ch); body += `<g transform="translate(${x},0) scale(3)">${g.q}</g>`; x += g.gw * 3 + 3; }
+  n.placeholder = ' ';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${x}" height="15" viewBox="0 0 ${x} 15" fill="#6b6b6b">${body}</svg>`;
+  n.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  n.style.backgroundRepeat = 'no-repeat'; n.style.backgroundPosition = '14px center'; n.style.backgroundSize = 'auto 14px';
+}
 function czWrap(t) {
   const v = t.nodeValue;
   if (!/\S/.test(v)) return;
@@ -781,7 +793,7 @@ function czWrap(t) {
 function czNode(n) {
   if (n.nodeType === 3) { if (n.parentNode && !n.parentNode.closest('.cz, #pcode, #pacct')) czWrap(n); return; }
   if (n.nodeType !== 1 || n.classList.contains('cz') || n.id === 'pcode' || n.id === 'pacct' || /^(SCRIPT|STYLE|TEXTAREA)$/i.test(n.tagName)) return;
-  if (n.tagName === 'INPUT' && n.placeholder && !n.dataset.czp) { n.placeholder = czBlocks(n.placeholder); n.dataset.czp = '1'; }
+  if (n.tagName === 'INPUT' && n.placeholder && !n.dataset.czp) { czPh(n); n.dataset.czp = '1'; }
   Array.from(n.childNodes).forEach(czNode);
 }
 if (CZ_ON) {
