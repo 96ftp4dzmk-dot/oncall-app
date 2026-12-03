@@ -49,7 +49,7 @@ let ITEMS = [];       // priority items for the current data (logic.js priorityI
 let NEW_ITEMS = [];   // today's newly signed-off lab / culture / TM / imaging / pathology / CXR items, memory only
 let CHECKS = [];      // ticked item ids in tick order, memory only; stored encrypted (see loadChecks / saveChecks)
 let BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};   // inputs of logic.js pickBanner
-const APP_V = 'v72';   // keep equal to SHELL_V in sw.js
+const APP_V = 'v73';   // keep equal to SHELL_V in sw.js
 const NOTE_INFO = 'oncall-notes-v1';   // subkey label for the to-do notes and the audio (crypto.js sealBytes)
 let NOTES = {};       // {chart: {todo: bool, items: [{id, t, done}], audio: [{id, ts, s, mime}]}}; memory only, stored sealed
 let UNDO = null;      // last 「待辦」 change {chart, before} for the 復原 button
@@ -748,19 +748,41 @@ $('#back').onclick=closeDetail;
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.ck,.pr,.ltr')){e.preventDefault();e.target.click()}});
 window.addEventListener('keydown',e=>{if($('#cxrv').classList.contains('on')&&e.key==='Escape'){closeCxr();return}if($('#lab').classList.contains('on')&&e.key==='Escape'){closeLab();return}if($('#detail').style.display!=='block')return;if(e.key==='ArrowLeft')go(-1);if(e.key==='ArrowRight')go(1);if(e.key==='Escape')closeDetail()});
 
-/* ================= v72 first-page cipher =================
- * On the first screens (boot / setup / pending / login, plus the footer button) every letter and CJK character is shown as a
- * Braille cell, so a glance over the shoulder reads as noise. Digits, ASCII punctuation, typed input and the pairing code /
- * account prefix (#pcode, #pacct) stay readable. Display only: nothing is stored or sent differently. Open the page with
- * ?plain=1 to see the real text. */
+/* ================= v73 first-page cipher (system C: token grid) =================
+ * On the first screens (boot / setup / pending / login, plus the footer button) every non-space character is drawn as a small
+ * random pixel grid, so a glance or a screenshot reads as noise. The glyph tables are random per page load and live only in
+ * memory (nothing is stored or sent). The real text stays in a hidden span, so textContent and the app logic are unchanged.
+ * The pairing code and account prefix (#pcode, #pacct) stay readable. Open the page with ?plain=1 to see the real text. */
 const CZ_ON = !/[?&]plain\b/.test(location.search);
-const CZ_RE = /[A-Za-zÀ-⟿⤀-￯]/g;      // letters, CJK, symbols; not digits, ASCII punctuation or Braille itself
-function cz(s) { return CZ_ON ? String(s).replace(CZ_RE, c => String.fromCharCode(0x2801 + ((c.charCodeAt(0) * 0x9E3779B1 >>> 0) % 255))) : String(s); }
+const CZ_T = new Map();
+function czSeed(k) { let s = CZ_T.get(k); if (s === undefined) { s = crypto.getRandomValues(new Uint32Array(1))[0]; CZ_T.set(k, s); } return s; }
+function czRng(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 2 ** 32; }; }
+function czGlyph(ch) {
+  const gw = /\d/.test(ch) ? 3 : /[A-Za-z]/.test(ch) ? 4 : ch.codePointAt(0) > 0x2FFF ? 5 : 3, gh = 5;
+  const r = czRng(czSeed('g' + ch)), ops = [0, 0, .3, .65, 1];
+  let q = '', on = 0;
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const o = ops[Math.floor(r() * ops.length)]; if (o) { on++; q += `<rect x="${x + .1}" y="${y + .1}" width=".8" height=".8" rx=".12" fill-opacity="${o}"/>`; } }
+  if (on < 3) q += '<rect x=".1" y=".1" width=".8" height=".8"/>';
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', `0 0 ${gw} ${gh}`); s.setAttribute('aria-hidden', 'true'); s.setAttribute('focusable', 'false');
+  s.style.cssText = `height:.9em;width:${(gw / gh * .9).toFixed(2)}em`;
+  s.innerHTML = q;
+  return s;
+}
+function czBlocks(s) { let o = ''; for (const ch of s) o += /\s/.test(ch) ? ' ' : String.fromCharCode(0x25A0 + Math.floor(czRng(czSeed('p' + ch))() * 96)); return o; }
+function czWrap(t) {
+  const v = t.nodeValue;
+  if (!/\S/.test(v)) return;
+  const sp = document.createElement('span'); sp.className = 'cz';
+  const raw = document.createElement('span'); raw.className = 'czr'; raw.textContent = v; sp.appendChild(raw);
+  for (const ch of v) sp.appendChild(/\s/.test(ch) ? document.createTextNode(' ') : czGlyph(ch));
+  t.replaceWith(sp);
+}
 function czNode(n) {
-  if (n.nodeType === 3) { const v = n.nodeValue, c = cz(v); if (c !== v) n.nodeValue = c; return; }
-  if (n.nodeType !== 1 || n.id === 'pcode' || n.id === 'pacct' || /^(SCRIPT|STYLE|TEXTAREA)$/.test(n.tagName)) return;
-  for (const a of ['placeholder', 'aria-label']) { const v = n.getAttribute(a); if (v) { const c = cz(v); if (c !== v) n.setAttribute(a, c); } }
-  n.childNodes.forEach(czNode);
+  if (n.nodeType === 3) { if (n.parentNode && !n.parentNode.closest('.cz, #pcode, #pacct')) czWrap(n); return; }
+  if (n.nodeType !== 1 || n.classList.contains('cz') || n.id === 'pcode' || n.id === 'pacct' || /^(SCRIPT|STYLE|TEXTAREA)$/i.test(n.tagName)) return;
+  if (n.tagName === 'INPUT' && n.placeholder && !n.dataset.czp) { n.placeholder = czBlocks(n.placeholder); n.dataset.czp = '1'; }
+  Array.from(n.childNodes).forEach(czNode);
 }
 if (CZ_ON) {
   const czObs = new MutationObserver(ms => ms.forEach(m => { if (m.type === 'characterData') czNode(m.target); else m.addedNodes.forEach(czNode); }));
@@ -843,7 +865,7 @@ function loginSys() {
   if (AUTH_BAD) {                                             // the server rejected this access key: no way in from this screen
     fxBusy(false); $('#fx').disabled = true; $('#lb').disabled = true; $('#lm').textContent = DENIED_MSG; DENIED_SHOWN = true;
   } else if (DENIED_SHOWN) {                                  // approved again: open the screen up without waiting for new data
-    fxBusy(false); $('#lb').disabled = false; if ($('#lm').textContent === DENIED_MSG || $('#lm').textContent === cz(DENIED_MSG)) $('#lm').textContent = ''; DENIED_SHOWN = false;
+    fxBusy(false); $('#lb').disabled = false; if ($('#lm').textContent === DENIED_MSG) $('#lm').textContent = ''; DENIED_SHOWN = false;
   }
 }
 /* list header: data stamp, computer dot, 「請更新」, then one grey line per notice */
