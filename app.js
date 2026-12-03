@@ -49,7 +49,7 @@ let ITEMS = [];       // priority items for the current data (logic.js priorityI
 let NEW_ITEMS = [];   // today's newly signed-off lab / culture / TM / imaging / pathology / CXR items, memory only
 let CHECKS = [];      // ticked item ids in tick order, memory only; stored encrypted (see loadChecks / saveChecks)
 let BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};   // inputs of logic.js pickBanner
-const APP_V = 'v77';   // keep equal to SHELL_V in sw.js
+const APP_V = 'v78';   // keep equal to SHELL_V in sw.js
 const NOTE_INFO = 'oncall-notes-v1';   // subkey label for the to-do notes and the audio (crypto.js sealBytes)
 let NOTES = {};       // {chart: {todo: bool, items: [{id, t, done}], audio: [{id, ts, s, mime}]}}; memory only, stored sealed
 let UNDO = null;      // last 「待辦」 change {chart, before} for the 復原 button
@@ -777,7 +777,7 @@ function czGlyph(ch) {
 function czPh(n) {
   let x = 0, body = '';
   for (const ch of n.placeholder) { if (/\s/.test(ch)) { x += 6; continue; } const g = czRects(ch); body += `<g transform="translate(${x},0) scale(3)">${g.q}</g>`; x += g.gw * 3 + 3; }
-  n.placeholder = ' ';
+  n.dataset.czo = n.placeholder; n.placeholder = ' ';
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${x}" height="15" viewBox="0 0 ${x} 15" fill="#6b6b6b">${body}</svg>`;
   n.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
   n.style.backgroundRepeat = 'no-repeat'; n.style.backgroundPosition = '14px center'; n.style.backgroundSize = 'auto 14px';
@@ -796,10 +796,24 @@ function czNode(n) {
   if (n.tagName === 'INPUT' && n.placeholder && !n.dataset.czp) { czPh(n); n.dataset.czp = '1'; }
   Array.from(n.childNodes).forEach(czNode);
 }
+let czObs = null;
 if (CZ_ON) {
-  const czObs = new MutationObserver(ms => ms.forEach(m => { if (m.type === 'characterData') czNode(m.target); else m.addedNodes.forEach(czNode); }));
+  czObs = new MutationObserver(ms => ms.forEach(m => { if (m.type === 'characterData') czNode(m.target); else m.addedNodes.forEach(czNode); }));
   ['#boot', '#setup', '#pending', '#login', '#foot'].forEach(s => { const el = $(s); czNode(el); czObs.observe(el, {childList: true, characterData: true, subtree: true}); });
 }
+
+/* five quick taps on the logo show the real text until the page is reloaded (to read an error the glyphs hide) */
+function czReveal() {
+  if (czObs) czObs.disconnect();
+  document.querySelectorAll('.cz').forEach(sp => { const r = sp.querySelector('.czr'); sp.replaceWith(document.createTextNode(r ? r.textContent : '')); });
+  document.querySelectorAll('input[data-czo]').forEach(n => { n.placeholder = n.dataset.czo; n.style.backgroundImage = ''; });
+}
+let czTaps = [];
+document.addEventListener('click', e => {
+  if (!CZ_ON || !e.target.closest || !e.target.closest('.logo')) return;
+  const now = Date.now(); czTaps = czTaps.filter(t => now - t < 3000); czTaps.push(now);
+  if (czTaps.length >= 5) { czTaps = []; czReveal(); }
+});
 
 /* ================= screens ================= */
 function show(id) {

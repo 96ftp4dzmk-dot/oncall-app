@@ -36,7 +36,7 @@
   var rain = [];
 
   function size() {
-    W = window.innerWidth; H = window.innerHeight;
+    W = cv.clientWidth || window.innerWidth; H = cv.clientHeight || window.innerHeight;
     if (!W || !H) return false;
     dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
@@ -58,6 +58,7 @@
   function draw(dt) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#0B0F12'; ctx.fillRect(0, 0, W, H);
     if (!ok) return;
     var sc = Math.max(W / IW, H / IH) * (1.08 + 0.035 * Math.sin(T * 0.45));
     var ox = (W - IW * sc) * (0.5 + 0.42 * Math.sin(T * 0.3)), oy = (H - IH * sc) * (0.35 + 0.25 * Math.sin(T * 0.22));
@@ -99,6 +100,7 @@
   function frame(ts) {
     raf = requestAnimationFrame(frame);
     if (ts - last < 33) return;
+    if (cv.clientWidth !== W || cv.clientHeight !== H) size();
     var dt = Math.min(0.05, (ts - last) / 1000); last = ts; T += dt; draw(dt);
   }
   function start() { if (raf || still || !on) return; last = performance.now(); raf = requestAnimationFrame(frame); }
