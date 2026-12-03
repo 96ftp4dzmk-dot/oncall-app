@@ -49,7 +49,7 @@ let ITEMS = [];       // priority items for the current data (logic.js priorityI
 let NEW_ITEMS = [];   // today's newly signed-off lab / culture / TM / imaging / pathology / CXR items, memory only
 let CHECKS = [];      // ticked item ids in tick order, memory only; stored encrypted (see loadChecks / saveChecks)
 let BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};   // inputs of logic.js pickBanner
-const APP_V = 'v71';   // keep equal to SHELL_V in sw.js
+const APP_V = 'v72';   // keep equal to SHELL_V in sw.js
 const NOTE_INFO = 'oncall-notes-v1';   // subkey label for the to-do notes and the audio (crypto.js sealBytes)
 let NOTES = {};       // {chart: {todo: bool, items: [{id, t, done}], audio: [{id, ts, s, mime}]}}; memory only, stored sealed
 let UNDO = null;      // last 「待辦」 change {chart, before} for the 復原 button
@@ -748,6 +748,25 @@ $('#back').onclick=closeDetail;
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.ck,.pr,.ltr')){e.preventDefault();e.target.click()}});
 window.addEventListener('keydown',e=>{if($('#cxrv').classList.contains('on')&&e.key==='Escape'){closeCxr();return}if($('#lab').classList.contains('on')&&e.key==='Escape'){closeLab();return}if($('#detail').style.display!=='block')return;if(e.key==='ArrowLeft')go(-1);if(e.key==='ArrowRight')go(1);if(e.key==='Escape')closeDetail()});
 
+/* ================= v72 first-page cipher =================
+ * On the first screens (boot / setup / pending / login, plus the footer button) every letter and CJK character is shown as a
+ * Braille cell, so a glance over the shoulder reads as noise. Digits, ASCII punctuation, typed input and the pairing code /
+ * account prefix (#pcode, #pacct) stay readable. Display only: nothing is stored or sent differently. Open the page with
+ * ?plain=1 to see the real text. */
+const CZ_ON = !/[?&]plain\b/.test(location.search);
+const CZ_RE = /[A-Za-zÀ-⟿⤀-￯]/g;      // letters, CJK, symbols; not digits, ASCII punctuation or Braille itself
+function cz(s) { return CZ_ON ? String(s).replace(CZ_RE, c => String.fromCharCode(0x2801 + ((c.charCodeAt(0) * 0x9E3779B1 >>> 0) % 255))) : String(s); }
+function czNode(n) {
+  if (n.nodeType === 3) { const v = n.nodeValue, c = cz(v); if (c !== v) n.nodeValue = c; return; }
+  if (n.nodeType !== 1 || n.id === 'pcode' || n.id === 'pacct' || /^(SCRIPT|STYLE|TEXTAREA)$/.test(n.tagName)) return;
+  for (const a of ['placeholder', 'aria-label']) { const v = n.getAttribute(a); if (v) { const c = cz(v); if (c !== v) n.setAttribute(a, c); } }
+  n.childNodes.forEach(czNode);
+}
+if (CZ_ON) {
+  const czObs = new MutationObserver(ms => ms.forEach(m => { if (m.type === 'characterData') czNode(m.target); else m.addedNodes.forEach(czNode); }));
+  ['#boot', '#setup', '#pending', '#login', '#foot'].forEach(s => { const el = $(s); czNode(el); czObs.observe(el, {childList: true, characterData: true, subtree: true}); });
+}
+
 /* ================= screens ================= */
 function show(id) {
   ['#boot', '#setup', '#pending', '#login', '#modes', '#list'].forEach(s => { $(s).style.display = s === id ? '' : 'none'; });
@@ -824,7 +843,7 @@ function loginSys() {
   if (AUTH_BAD) {                                             // the server rejected this access key: no way in from this screen
     fxBusy(false); $('#fx').disabled = true; $('#lb').disabled = true; $('#lm').textContent = DENIED_MSG; DENIED_SHOWN = true;
   } else if (DENIED_SHOWN) {                                  // approved again: open the screen up without waiting for new data
-    fxBusy(false); $('#lb').disabled = false; if ($('#lm').textContent === DENIED_MSG) $('#lm').textContent = ''; DENIED_SHOWN = false;
+    fxBusy(false); $('#lb').disabled = false; if ($('#lm').textContent === DENIED_MSG || $('#lm').textContent === cz(DENIED_MSG)) $('#lm').textContent = ''; DENIED_SHOWN = false;
   }
 }
 /* list header: data stamp, computer dot, 「請更新」, then one grey line per notice */
