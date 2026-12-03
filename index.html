@@ -478,8 +478,8 @@ details.tg .in{padding:0 0 12px 8px}
 .cxrvb img.zm{max-width:none;max-height:none;width:185vw}
 
 /* ---- v70 first page: cityscape backdrop behind boot / setup / pending / login (body.gate is set by show() in app.js) ---- */
-#fx{position:fixed;inset:0;width:100%;height:100%;z-index:0;display:none;pointer-events:none}
-body.gate #fx{display:block;background:#0B0F12}
+#bgfx{position:fixed;inset:0;width:100%;height:100%;z-index:0;display:none;pointer-events:none}
+body.gate #bgfx{display:block;background:#0B0F12}
 body.gate::after{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;background:linear-gradient(180deg,rgba(8,11,14,.15) 0%,rgba(8,11,14,.55) 45%,rgba(8,11,14,.85) 100%)}
 body.gate .pane,body.gate #boot,body.gate #foot{position:relative;z-index:1}
 body.gate .logo{width:80px;height:80px;border-radius:20px;box-shadow:0 6px 22px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.18)}
@@ -495,7 +495,7 @@ body.gate .lo{background:rgba(255,255,255,.12);color:#C9CFD4;border-color:rgba(2
 .czr{display:none}
 .cz svg{display:inline-block;vertical-align:-.1em;margin-right:.12em;fill:currentColor}
 .pane input:not(:placeholder-shown){background-image:none!important}
-</style></head><body class="gate"><div id="fx" aria-hidden="true"></div>
+</style></head><body class="gate"><div id="bgfx" aria-hidden="true"></div>
 <div id="boot"><img class="logo" src="icon-192.png" alt="" width="64" height="64"><p id="bt">載入中…</p><button id="bretry" type="button" class="lnk" style="display:none">重試</button></div>
 
 <div id="setup" class="pane" style="display:none"><img class="logo" src="icon-192.png" alt="" width="64" height="64"><h2 data-t="{duty}">Beacon</h2><p class="sub">首次使用</p>

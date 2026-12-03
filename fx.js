@@ -4,36 +4,36 @@
  * app.js calls BeaconFx.set(true|false). "Reduce Motion" turns every animation off. Positions are percentages of the photo (768 x 1376). */
 (function () {
   'use strict';
-  var fx = document.getElementById('fx');
+  var fx = document.getElementById('bgfx');
   if (!fx) return;
   var IW = 768, IH = 1376;
   function pc(v, t) { return (v / t * 100).toFixed(2) + '%'; }
 
   var css = '' +
-    '#fx{overflow:hidden}' +
-    '#fx .ph{position:absolute;left:50%;top:35%;background:url(bg.webp) 0 0/100% 100% no-repeat;transform:translate(-50%,-35%) scale(1.05);animation:fxdrift 16s ease-in-out infinite alternate;will-change:transform}' +
+    '#bgfx{overflow:hidden}' +
+    '#bgfx .ph{position:absolute;left:50%;top:35%;background:url(bg.webp) 0 0/100% 100% no-repeat;transform:translate(-50%,-35%) scale(1.05);animation:fxdrift 16s ease-in-out infinite alternate;will-change:transform}' +
     '@keyframes fxdrift{from{transform:translate(-52%,-36%) scale(1.04)}to{transform:translate(-48%,-34%) scale(1.1)}}' +
-    '#fx .ph>*{position:absolute}' +
-    '#fx .fg{width:140%;height:46%;background:radial-gradient(closest-side,rgba(var(--c),var(--a)),rgba(var(--c),0));animation:fxfog var(--d) ease-in-out infinite alternate}' +
+    '#bgfx .ph>*{position:absolute}' +
+    '#bgfx .fg{width:140%;height:46%;background:radial-gradient(closest-side,rgba(var(--c),var(--a)),rgba(var(--c),0));animation:fxfog var(--d) ease-in-out infinite alternate}' +
     '@keyframes fxfog{from{transform:translateX(-7%)}to{transform:translateX(7%)}}' +
-    '#fx .sg{transform:scale(2.4);background:radial-gradient(closest-side,rgba(var(--c),var(--a)),rgba(var(--c),0));animation:fxflick var(--d) steps(1,end) infinite}' +
+    '#bgfx .sg{transform:scale(2.4);background:radial-gradient(closest-side,rgba(var(--c),var(--a)),rgba(var(--c),0));animation:fxflick var(--d) steps(1,end) infinite}' +
     '@keyframes fxflick{0%{opacity:1}7%{opacity:.35}9%{opacity:1}31%{opacity:.8}34%{opacity:.2}36%{opacity:1}62%{opacity:.7}66%{opacity:1}83%{opacity:.4}85%{opacity:1}100%{opacity:1}}' +
-    '#fx .car{width:0;height:0;animation:fxbob var(--d) ease-in-out infinite alternate}' +
+    '#bgfx .car{width:0;height:0;animation:fxbob var(--d) ease-in-out infinite alternate}' +
     '@keyframes fxbob{from{transform:translate(-1.2%,-.15%)}to{transform:translate(1.2%,.2%)}}' +
-    '#fx .car i,#fx .tr i{position:absolute;left:-9px;top:-9px;width:18px;height:18px;border-radius:50%;background:radial-gradient(closest-side,rgba(255,244,230,.95),rgba(255,236,210,0));animation:fxpulse 2.4s ease-in-out infinite alternate}' +
-    '#fx .car b,#fx .tr b{position:absolute;left:0;top:0;width:21vw;height:9vh;max-width:170px;max-height:130px;transform-origin:0 0;background:linear-gradient(90deg,rgba(255,236,210,.3),rgba(255,236,210,0));clip-path:polygon(0 0,100% 14%,86% 100%);animation:fxpulse 2.4s ease-in-out infinite alternate}' +
-    '#fx .car.l b,#fx .tr.l b{transform:scaleX(-1)}' +
+    '#bgfx .car i,#bgfx .tr i{position:absolute;left:-9px;top:-9px;width:18px;height:18px;border-radius:50%;background:radial-gradient(closest-side,rgba(255,244,230,.95),rgba(255,236,210,0));animation:fxpulse 2.4s ease-in-out infinite alternate}' +
+    '#bgfx .car b,#bgfx .tr b{position:absolute;left:0;top:0;width:21vw;height:9vh;max-width:170px;max-height:130px;transform-origin:0 0;background:linear-gradient(90deg,rgba(255,236,210,.3),rgba(255,236,210,0));clip-path:polygon(0 0,100% 14%,86% 100%);animation:fxpulse 2.4s ease-in-out infinite alternate}' +
+    '#bgfx .car.l b,#bgfx .tr.l b{transform:scaleX(-1)}' +
     '@keyframes fxpulse{from{opacity:.55}to{opacity:1}}' +
-    '#fx .tr{left:0;width:0;height:0;animation:fxtrr var(--d) linear infinite}' +
-    '#fx .tr.l{animation-name:fxtrl}' +
+    '#bgfx .tr{left:0;width:0;height:0;animation:fxtrr var(--d) linear infinite}' +
+    '#bgfx .tr.l{animation-name:fxtrl}' +
     '@keyframes fxtrr{from{transform:translateX(calc(var(--pw) * -.3))}to{transform:translateX(calc(var(--pw) * 1.1))}}' +
     '@keyframes fxtrl{from{transform:translateX(calc(var(--pw) * 1.1))}to{transform:translateX(calc(var(--pw) * -.3))}}' +
-    '#fx .fr{width:9%;height:5%;transform:translate(-50%,-50%);background:radial-gradient(closest-side,rgba(170,230,255,.55),rgba(170,230,255,0));animation:fxpulse 2.8s ease-in-out infinite alternate}' +
-    '#fx .rn{position:absolute;inset:-160px 0 0 0;animation:fxrain var(--d) linear infinite}' +
+    '#bgfx .fr{width:9%;height:5%;transform:translate(-50%,-50%);background:radial-gradient(closest-side,rgba(170,230,255,.55),rgba(170,230,255,0));animation:fxpulse 2.8s ease-in-out infinite alternate}' +
+    '#bgfx .rn{position:absolute;inset:-160px 0 0 0;animation:fxrain var(--d) linear infinite}' +
     '@keyframes fxrain{to{background-position:-24px 160px}}' +
-    '#fx .fl{position:absolute;inset:0;background:rgba(150,215,255,.14);opacity:0;animation:fxflash 11s linear infinite}' +
+    '#bgfx .fl{position:absolute;inset:0;background:rgba(150,215,255,.14);opacity:0;animation:fxflash 11s linear infinite}' +
     '@keyframes fxflash{0%,95%{opacity:0}96%{opacity:1}100%{opacity:0}}' +
-    '@media (prefers-reduced-motion:reduce){#fx *{animation:none!important}}';
+    '@media (prefers-reduced-motion:reduce){#bgfx *{animation:none!important}}';
   var st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
 
   /* neon signs in the photo: x, y, w, h, colour, strength, flicker period */
