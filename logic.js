@@ -5,8 +5,10 @@
 (function (G) {
   'use strict';
 
-  const GROUPS = [{g: 1, name: 'VITAL SIGNS'}, {g: 2, name: 'NEUTROPENIA'}, {g: 3, name: 'BACTEREMIA'},
-                  {g: 4, name: 'AKI'}, {g: 5, name: 'ELECTROLYTES'}, {g: 6, name: 'OTHERS'}];
+  /* v81 優先 groups, in display order. 今日待辦 (auto to-dos + hand-written ones) and 今日未讀報告 are blocks of their own
+   * above these; Bundle care reminders are to-dos, not a group. */
+  const GROUPS = [{g: 3, name: '抗生素需調整'}, {g: 4, name: 'VITAL SIGNS'}, {g: 5, name: 'AKI'}, {g: 6, name: '洗腎患者'},
+                  {g: 7, name: '其他異常'}];
 
   /* number from a lab string: drop a leading "<" / ">" and a trailing "k"; null when it is not a finite number */
   function parseNum(s) {
@@ -87,27 +89,80 @@
     return `<table class="ast"><caption>${escH(o.n)}. ${escH(o.name)}${o.q ? ` <small>${escH(o.q)}</small>` : ''}</caption>${rows}</table>`;
   }
 
+  /* latest row that has an SBP: [sbp, dbp|null] */
+  function lastBP(ser) {
+    if (!Array.isArray(ser)) return null;
+    for (let i = ser.length - 1; i >= 0; i--) { const r = ser[i]; const sb = Array.isArray(r) ? finite(r[4]) : null; if (sb != null) return [sb, finite(r[5])]; }
+    return null;
+  };
+  const mapOf = bp => bp && bp[1] != null ? Math.round((bp[0] + 2 * bp[1]) / 3) : null;
+  const isNF = p => { const t = lastOf(p.ser, 1), a = labNum(p, 'ANC'); return t != null && t >= 38.0 && a != null && a < 500; };
   /* rule table, in display order within a patient: {key, g, help (one line for the 「優先門檻」 sheet), f(patient) -> text | null} */
   const RULES = [
-    {key: 'T', g: 1, help: 'T ≥ 38.0', f: p => { const n = lastOf(p.ser, 1); return n != null && n >= 38.0 ? `T ${n.toFixed(1)}` : null; }},
-    {key: 'SBP', g: 1, help: 'SBP < 90', f: p => { const n = lastOf(p.ser, 4); return n != null && n < 90 ? `SBP ${n}` : null; }},
-    {key: 'HR', g: 1, help: 'HR > 130', f: p => { const n = lastOf(p.ser, 2); return n != null && n > 130 ? `HR ${n}` : null; }},
-    {key: 'RR', g: 1, help: 'RR > 30', f: p => { const n = lastOf(p.ser, 3); return n != null && n > 30 ? `RR ${n}` : null; }},
-    {key: 'SpO2', g: 1, help: 'SpO₂ < 90', f: p => { const n = lastOf(p.ser, 6); return n != null && n < 90 ? `SpO₂ ${n}%` : null; }},
-    {key: 'ANC', g: 2, help: 'ANC < 500', f: p => { const n = labNum(p, 'ANC'); return n != null && n < 500 ? `ANC ${n}` : null; }},
-    {key: 'CX', g: 3, help: '培養：7 天內有陽性', f: p => { const r = firstPos(p); if (!r) return null; const o = orgList(r);
+    {key: 'ABX', g: 3, help: '目前抗生素在 7 天內培養藥敏為 R / I', f: p => {
+      const a = (Array.isArray(p.abxw) ? p.abxw : []).filter(x => x && typeof x === 'object');
+      return a.length ? a.map(x => `${str(x.d).split(' ')[0]} ${SIR(x.r)}（${str(x.o)}）`).join('；') : null; }},
+    {key: 'BP', g: 4, help: 'SBP < 90 或 MAP < 65', f: p => { const bp = lastBP(p.ser), m = mapOf(bp);
+      if (!bp) return null; if (bp[0] < 90) return `SBP ${bp[0]}`; return m != null && m < 65 ? `MAP ${m}` : null; }},
+    {key: 'SpO2', g: 4, help: 'SpO₂ < 90', f: p => { const n = lastOf(p.ser, 6); return n != null && n < 90 ? `SpO₂ ${n}%` : null; }},
+    {key: 'RR', g: 4, help: 'RR > 25', f: p => { const n = lastOf(p.ser, 3); return n != null && n > 25 ? `RR ${n}` : null; }},
+    {key: 'NF', g: 4, help: 'Neutropenic fever：T ≥ 38 且 ANC < 500', f: p => isNF(p) ? `NF T ${lastOf(p.ser, 1).toFixed(1)} / ANC ${labNum(p, 'ANC')}` : null},
+    {key: 'T', g: 4, help: '其他發燒 T ≥ 38.0', f: p => { const n = lastOf(p.ser, 1); return n != null && n >= 38.0 && !isNF(p) ? `T ${n.toFixed(1)}` : null; }},
+    {key: 'UO', g: 4, help: '連續 3 天 UO < 500 mL/day', f: p => { const u = Array.isArray(p.uo3) ? p.uo3.map(finite) : [];
+      return u.length === 3 && u.every(v => v != null && v < 500) ? `UO ${u.join('/')} mL ×3天` : null; }},
+    {key: 'BW', g: 4, help: '體重比入院 ± 3 kg', f: p => { const w = p.wadm && typeof p.wadm === 'object' ? p.wadm : null;
+      const a = w ? finite(w.kg) : null, n = w ? finite(w.now) : null; if (a == null || n == null) return null;
+      const d = Math.round((n - a) * 10) / 10; return Math.abs(d) >= 3 ? `BW ${d > 0 ? '+' : ''}${d} kg（入院 ${a}）` : null; }},
+    {key: 'AKI', g: 5, help: 'AKI（KDIGO：48h 內 Cre ↑≥0.3，或 ≥1.5× 7 天內最低）', f: p => str(p.aki) || null},
+    {key: 'Cre', g: 5, help: 'Cre > 3', f: p => { const n = labNum(p, 'Cre'); return n != null && n > 3 ? `Cre ${n}` : null; }},
+    {key: 'HD', g: 6, help: '洗腎患者（14 天內有透析紀錄）', f: p => { const h = p.hd && typeof p.hd === 'object' ? p.hd : null; if (!h) return null;
+      return [`${str(h.mode) || 'HD'} ${str(h.last).slice(5).replace('-', '/')}`.trim(), finite(h.dw) ? `DW ${finite(h.dw)} kg` : '', str(h.acc)].filter(Boolean).join(' · '); }},
+    {key: 'ANC', g: 7, help: 'ANC < 500（未發燒）', f: p => { const n = labNum(p, 'ANC'); return n != null && n < 500 && !isNF(p) ? `ANC ${n}` : null; }},
+    {key: 'CX', g: 7, help: '培養：7 天內有陽性', f: p => { const r = firstPos(p); if (!r) return null; const o = orgList(r);
       return ('Cx+ ' + (o.length ? str(o[0].name) : String(r.t == null ? '' : r.t)).slice(0, 20)).trimEnd(); }},
-    {key: 'Cre', g: 4, help: 'Cre > 3', f: p => { const n = labNum(p, 'Cre'); return n != null && n > 3 ? `Cre ${n}` : null; }},
-    {key: 'K', g: 5, help: 'K < 3.0 或 > 6.0', f: p => { const n = labNum(p, 'K'); return n != null && (n < 3.0 || n > 6.0) ? `K ${n}` : null; }},
-    {key: 'Na', g: 5, help: 'Na < 125 或 > 155', f: p => { const n = labNum(p, 'Na'); return n != null && (n < 125 || n > 155) ? `Na ${n}` : null; }},
-    {key: 'Ca', g: 5, help: 'Ca > 12', f: p => { const n = labNum(p, 'Ca'); return n != null && n > 12 ? `Ca ${n}` : null; }},
-    {key: 'PLT', g: 6, help: 'PLT < 20k', f: p => { const n = labNum(p, 'PLT'); return n != null && n < 20 ? `PLT ${Math.round(n)}k` : null; }},
-    {key: 'Hb', g: 6, help: 'Hb < 7', f: p => { const n = labNum(p, 'Hb'); return n != null && n < 7 ? `Hb ${n}` : null; }},
-    {key: 'WBC', g: 6, help: 'WBC > 50k', f: p => { const n = labNum(p, 'WBC'); return n != null && n > 50000 ? `WBC ${(n / 1000).toFixed(1)}k` : null; }},
-    {key: 'INR', g: 6, help: 'INR > 3', f: p => { const n = labNum(p, 'INR'); return n != null && n > 3 ? `INR ${n}` : null; }},
-    {key: 'CRIT', g: 6, help: '病危（CRIT）', f: p => p.crit ? 'CRIT' : null},
-    {key: 'NEW', g: 6, help: '新項目（NEW）', f: p => p.new ? 'NEW' : null},
+    {key: 'HR', g: 7, help: 'HR > 130', f: p => { const n = lastOf(p.ser, 2); return n != null && n > 130 ? `HR ${n}` : null; }},
+    {key: 'K', g: 7, help: 'K < 3.0 或 > 6.0', f: p => { const n = labNum(p, 'K'); return n != null && (n < 3.0 || n > 6.0) ? `K ${n}` : null; }},
+    {key: 'Na', g: 7, help: 'Na < 125 或 > 155', f: p => { const n = labNum(p, 'Na'); return n != null && (n < 125 || n > 155) ? `Na ${n}` : null; }},
+    {key: 'Ca', g: 7, help: 'Ca > 12', f: p => { const n = labNum(p, 'Ca'); return n != null && n > 12 ? `Ca ${n}` : null; }},
+    {key: 'PLT', g: 7, help: 'PLT < 20k', f: p => { const n = labNum(p, 'PLT'); return n != null && n < 20 ? `PLT ${Math.round(n)}k` : null; }},
+    {key: 'Hb', g: 7, help: 'Hb < 7', f: p => { const n = labNum(p, 'Hb'); return n != null && n < 7 ? `Hb ${n}` : null; }},
+    {key: 'WBC', g: 7, help: 'WBC > 50k', f: p => { const n = labNum(p, 'WBC'); return n != null && n > 50000 ? `WBC ${(n / 1000).toFixed(1)}k` : null; }},
+    {key: 'INR', g: 7, help: 'INR > 3', f: p => { const n = labNum(p, 'INR'); return n != null && n > 3 ? `INR ${n}` : null; }},
+    {key: 'CRIT', g: 7, help: '病危（CRIT）', f: p => p.crit ? 'CRIT' : null},
+    {key: 'NEW', g: 7, help: '新項目（NEW）', f: p => p.new ? 'NEW' : null},
   ];
+  /* auto 今日待辦 from the relay (p.todo = [{id, s}]: Bundle care over its limit, IV antibiotic without an ID consult) */
+  function todoItems(P) {
+    const out = [], seen = new Set();
+    (Array.isArray(P) ? P : []).forEach((p, pi) => {
+      if (!p || typeof p !== 'object' || !Array.isArray(p.todo)) return;
+      p.todo.forEach(t => {
+        if (!t || typeof t !== 'object' || !str(t.id) || !str(t.s)) return;
+        let id = `todo|${str(p.chart)}|${str(t.id)}`;
+        if (seen.has(id)) id += '#' + pi;
+        seen.add(id);
+        out.push({id: id, pi: pi, txt: str(t.s)});
+      });
+    });
+    out.sort((a, b) => cmpWard(P[a.pi], P[b.pi]) || a.pi - b.pi);
+    return out;
+  }
+  /* v81 daily reset: a tick made before local midnight (or with no recorded time) is dropped; ct = {id: ms} */
+  function dailyChecks(list, ct, nowMs) {
+    const t0 = new Date(nowMs); t0.setHours(0, 0, 0, 0);
+    return (Array.isArray(list) ? list : []).filter(id => Number((ct || {})[id]) >= t0.getTime());
+  }
+  /* v81 special-handoff auto-append: lines from the PC (spx) and identity tags (idt) that this phone has not appended before.
+   * sp = the hand-written text, spm = lines already appended once (never re-added, even when deleted) -> {sp, spm, added} */
+  function mergeSp(sp, spm, spx, idt) {
+    const done = new Set(Array.isArray(spm) ? spm.map(String) : []), have = String(sp == null ? '' : sp);
+    const lines = String(spx == null ? '' : spx).split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+      .concat((Array.isArray(idt) ? idt : []).map(x => str(x)).filter(Boolean));
+    const add = [];
+    lines.forEach(l => { if (done.has(l)) return; done.add(l); if (!have.split('\n').some(x => x.trim() === l)) add.push(l); });
+    const text = add.length ? (have.replace(/\s+$/, '') ? have.replace(/\s+$/, '') + '\n' : '') + add.join('\n') : have;
+    return {sp: text, spm: Array.from(done), added: add.length};
+  }
   /* the thresholds as text for the 「優先門檻」 sheet: [{g, name, lines}], generated from the rule table above */
   const priorityHelp = () => GROUPS.map(g => ({g: g.g, name: g.name, lines: RULES.filter(r => r.g === g.g).map(r => r.help)}));
 
@@ -373,12 +428,14 @@
 
   /* the five vital-sign strips of the patient page (spec 6.4): value range lo..hi, normal band, series column
    * (p.ser rows are [t, TP, HR, RR, SBP, DBP, SpO2]; BP draws SBP (col) to DBP (col + 1) as a vertical bar) */
+  /* bad(row) = this reading crosses the 優先 threshold (v81: every such point gets a red dot, not only the latest) */
   const stripSpec = [
-    {key: 'T', label: 'T', col: 1, lo: 35, hi: 41, bandLo: 36, bandHi: 37.7},
-    {key: 'HR', label: 'HR', col: 2, lo: 40, hi: 160, bandLo: 60, bandHi: 100},
-    {key: 'BP', label: 'BP', col: 4, lo: 40, hi: 180, bandLo: 90, bandHi: 120},
-    {key: 'SpO2', label: 'SpO₂', col: 6, lo: 80, hi: 100, bandLo: 94, bandHi: 100},
-    {key: 'RR', label: 'RR', col: 3, lo: 8, hi: 36, bandLo: 12, bandHi: 20},
+    {key: 'T', label: 'T', col: 1, lo: 35, hi: 41, bandLo: 36, bandHi: 37.7, bad: r => finite(r[1]) != null && r[1] >= 38.0},
+    {key: 'HR', label: 'HR', col: 2, lo: 40, hi: 160, bandLo: 60, bandHi: 100, bad: r => finite(r[2]) != null && r[2] > 130},
+    {key: 'BP', label: 'BP', col: 4, lo: 40, hi: 180, bandLo: 90, bandHi: 120,
+     bad: r => { const sb = finite(r[4]); if (sb == null) return false; const m = mapOf([sb, finite(r[5])]); return sb < 90 || (m != null && m < 65); }},
+    {key: 'SpO2', label: 'SpO₂', col: 6, lo: 80, hi: 100, bandLo: 94, bandHi: 100, bad: r => finite(r[6]) != null && r[6] < 90},
+    {key: 'RR', label: 'RR', col: 3, lo: 8, hi: 36, bandLo: 12, bandHi: 20, bad: r => finite(r[3]) != null && r[3] > 25},
   ];
   /* y offset in a strip of height h: spec.hi at 0 (top), spec.lo at h; values outside are clamped, non-numbers sit at the bottom */
   function stripY(spec, v, h) {
@@ -404,7 +461,7 @@
     return null;
   }
 
-  const api = {MODE_IDS, UNASSIGNED_KEY, migrateMode, isMH, drKey, vsKeyMap, consAttendingKey, consForPatient, consCharts, liteGroupKey, modeIdx, attendingList, allNewReportItems, isStamp, searchMatch, rtInfo, culState, microOrgs, astHtml,
+  const api = {todoItems, dailyChecks, mergeSp, mapOf, MODE_IDS, UNASSIGNED_KEY, migrateMode, isMH, drKey, vsKeyMap, consAttendingKey, consForPatient, consCharts, liteGroupKey, modeIdx, attendingList, allNewReportItems, isStamp, searchMatch, rtInfo, culState, microOrgs, astHtml,
                GROUPS, NIGHT_RULES, nightItems, nightHelp, stampNaiveMs, splitTerms, matchAny, drMatch, priorityHelp, cleanSer, shortStamp, priorityItems, toggleId, pruneChecks, splitItems, patientsInOrder, cmpWard, bldRank, setInner, labArrow, stripSpec, stripY, stampAgeH, pickBanner};
   Object.assign(G, api);
   G.LG = api;

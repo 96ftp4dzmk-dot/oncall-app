@@ -49,12 +49,13 @@ let ITEMS = [];       // priority items for the current data (logic.js priorityI
 let NEW_ITEMS = [];   // today's newly signed-off lab / culture / TM / imaging / pathology / CXR items, memory only
 let CHECKS = [];      // ticked item ids in tick order, memory only; stored encrypted (see loadChecks / saveChecks)
 let BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};   // inputs of logic.js pickBanner
-const APP_V = 'v80';   // keep equal to SHELL_V in sw.js
+const APP_V = 'v81';   // keep equal to SHELL_V in sw.js
 const NOTE_INFO = 'oncall-notes-v1';   // subkey label for the to-do notes and the audio (crypto.js sealBytes)
 let NOTES = {};       // {chart: {todo: bool, items: [{id, t, done}], audio: [{id, ts, s, mime}]}}; memory only, stored sealed
 let UNDO = null;      // last 「待辦」 change {chart, before} for the 復原 button
 let REC = null, RECCHUNKS = [], RECT0 = 0;   // MediaRecorder in progress (memory only, dropped on lock)
 let AUDIO = null;     // element that is playing a recording (stopped on lock)
+let AUDIO_URL = null; // object URL for the active recording (revoked on lock/switch/end)
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[‪-‮⁦-⁩]/g, '')
@@ -109,16 +110,17 @@ const chipHtml = it => `<span class="chip g${Number(it.g)}">${esc(it.txt)}</span
 /* recompute the priority items from P and drop ticks whose item is gone or changed -> true when the ticks changed */
 /* v66: every record is full (a v60 "x" record is treated as a normal one). ITEMS = priority items of every record (ticks are
    pruned against these, so switching modes never drops a tick); MITEMS = the ones of the current mode's set (優先 tab). */
-let MITEMS = [], MNEW = [];
+let MITEMS = [], MNEW = [], MTODO = [], TODO_ITEMS = [];   // v81: TODO_ITEMS = the relay's auto 今日待辦 (logic.js todoItems)
 const liteTicks = () => (NOTES && Array.isArray(NOTES._lite) ? NOTES._lite.map(String) : []);
 const consList = () => (D && Array.isArray(D.cons) ? D.cons.filter(c => c != null && c !== '') : []);
 /* indexes of the current mode's set; searching = a query is typed (mode B then covers both zones) */
 const modeSet = searching => (P ? modeIdx(P, st.mode, {zone: zoneWord(), ticks: liteTicks(), cons: consList(), searching: !!searching}) : []);
-function refreshMode() { const s = new Set(modeSet(false)); MITEMS = ITEMS.filter(it => s.has(it.pi)); MNEW = NEW_ITEMS.filter(it => s.has(it.pi)); }
+function refreshMode() { const s = new Set(modeSet(false)); MITEMS = ITEMS.filter(it => s.has(it.pi)); MNEW = NEW_ITEMS.filter(it => s.has(it.pi)); MTODO = TODO_ITEMS.filter(it => s.has(it.pi)); }
 function recalc() {
   ITEMS = priorityItems(P);
   NEW_ITEMS = allNewReportItems(P);
-  const kept = pruneChecks(CHECKS, ITEMS.concat(NEW_ITEMS)), changed = kept.length !== CHECKS.length;
+  TODO_ITEMS = todoItems(P);
+  const kept = dailyChecks(pruneChecks(CHECKS, ITEMS.concat(NEW_ITEMS, TODO_ITEMS)), NOTES._ct, Date.now()), changed = kept.length !== CHECKS.length;
   CHECKS = kept;
   refreshMode();
   return changed;
@@ -133,7 +135,7 @@ function modeEmpty() {
 const TAB_TITLE = {pri: '優先', all: '全部', todo: '待辦'};
 /* 待辦 tab: the indexes of the patients whose note is marked 待辦 (left swipe), in P order */
 function renderTabs() {
-  const open = patientGroups().filter(x => !x.done).length + MNEW.filter(it => !CHECKS.includes(it.id)).length;
+  const open = patientGroups().filter(x => !x.done).length + MNEW.filter(it => !CHECKS.includes(it.id)).length + todoRows().open.length;
   $('.tb [data-tab=pri]').innerHTML = '優先' + (open ? `<span class="ct">${open}</span>` : '');
   $('.tb [data-tab=all]').textContent = `全部 ${modeSet(false).length}`;
   document.querySelectorAll('.tb button').forEach(b => b.classList.toggle('on', b.dataset.tab === st.tab));
@@ -192,42 +194,67 @@ function stepTab(dir) { const i = TAB_ORDER.indexOf(st.tab); showTab(TAB_ORDER[(
   el.addEventListener('touchcancel', () => { s = null; }, {passive: true});
 })();
 
-/* one row per patient: all of that patient's priority items as chips; done when every item is ticked */
+/* v81 優先 tab, top to bottom: 今日待辦事項 (auto to-dos + hand-written ones) | 今日未讀檢查檢驗報告 | the rule groups
+ * (抗生素需調整, VITAL SIGNS, AKI, 洗腎患者, 其他異常) | 已處理. Every row is the same flat check row; one row = one patient in
+ * one group, so ticking it moves that row (only) to 已處理. Ticks are cleared at local midnight (logic.js dailyChecks). */
 function patientGroups() {
   const by = new Map();
-  MITEMS.forEach(it => { if (!by.has(it.pi)) by.set(it.pi, []); by.get(it.pi).push(it); });
-  return Array.from(by.entries()).map(([pi, its]) => ({pi: pi, its: its, g: Math.min(...its.map(it => it.g)),
-                                                       done: its.every(it => CHECKS.includes(it.id))}));
+  MITEMS.forEach(it => { const k = it.pi + '|' + it.g; if (!by.has(k)) by.set(k, []); by.get(k).push(it); });
+  return Array.from(by.values()).map(its => ({pi: its[0].pi, g: its[0].g, its: its, done: its.every(it => CHECKS.includes(it.id))}));
 }
-let PRI_COLL = new Set();      // collapsed 優先 groups (group number, 'done', 'newr', or 'newrdone')
-/* when each priority tick was made: NOTES._ct = {item id: ms}, sealed with the notes (feeds the 今日 summary) */
+let PRI_COLL = new Set();      // collapsed 優先 groups (group number, 'done', 'newr', 'newrdone', 'todo', 'tododone')
+/* when each priority tick was made: NOTES._ct = {item id: ms}, sealed with the notes (feeds 今日處理 and the daily reset) */
 function markTicks(before) {
   const ct = Object.assign({}, NOTES._ct || {}), now = Date.now();
   CHECKS.forEach(id => { if (!before.includes(id)) ct[id] = now; });
   before.forEach(id => { if (!CHECKS.includes(id)) delete ct[id]; });
   NOTES._ct = ct; saveNotes();
 }
-/* 置頂區塊：今日新的檢驗檢查報告（每次刷新出現的今日新檢驗、培養、腫瘤指標、重點影像、病理、CXR，閱讀後打勾保存） */
+const t0Today = () => new Date().setHours(0, 0, 0, 0);
+/* one flat check row, the same for every block: [✓] bed / name / chart / attending | body | › */
+function ckRow(o) {
+  const p = P[o.pi] || {};
+  const data = o.id != null ? `data-id="${esc(o.id)}"` : o.nid != null ? `data-nchart="${esc(p.chart)}" data-nid="${esc(o.nid)}"` : `data-pi="${Number(o.pi)}" data-g="${Number(o.g)}"`;
+  return `<div class="ck${o.done ? ' done' : ''}" role="checkbox" aria-checked="${!!o.done}" tabindex="0" ${data}><span class="cbx"></span><span class="idc"><span class="bed">${esc(p.bed)}</span><span class="nm">${esc(p.name)}</span><span class="pmeta">${esc(p.chart || '')}</span><span class="pmeta">${esc(p.vs || '')}</span></span><span class="nbody">${o.body}</span><button class="go" type="button" data-go="${Number(o.pi)}" aria-label="開啟${U.pt}頁">›</button></div>`;
+}
+function blkHead(key, title, open, total, extra) {
+  const c = PRI_COLL.has(key);
+  return `<div class="new-h tg" role="button" tabindex="0" aria-expanded="${!c}" data-gtog="${key}"><span>${title}</span><span class="nbdg${open ? '' : ' zero'}">${open} / ${total}</span>${extra || ''}<span class="chev${extra ? '' : ' solo'}">${c ? '▸' : '▾'}</span></div>`;
+}
+function doneSub(key, title, rows) {
+  if (!rows.length) return '';
+  const c = PRI_COLL.has(key);
+  return `<div class="new-sub tg" role="button" tabindex="0" aria-expanded="${!c}" data-gtog="${key}"><span>${title} ${rows.length}</span><span class="chev">${c ? '▸' : '▾'}</span></div>` + (c ? '' : rows.join(''));
+}
+/* 今日待辦事項: the relay's auto to-dos (Bundle care over its limit, IV 抗生素未會診感染科) + every hand-written 待辦 of the mode's
+ * patients. A hand-written one ticked here is marked done on the patient page too; done ones from before today are not shown. */
+function todoRows() {
+  const t0 = t0Today(), open = [], done = [];
+  MTODO.forEach(it => { const d = CHECKS.includes(it.id); (d ? done : open).push({pi: it.pi, id: it.id, done: d, body: `<span class="nk abn">待辦</span><span class="ns">${esc(it.txt)}</span>`}); });
+  modeSet(false).forEach(pi => noteItems(P[pi].chart).forEach(x => {
+    if (!x.t) return;
+    if (!x.done) open.push({pi: pi, nid: x.id, done: false, body: `<span class="nk">手寫</span><span class="ns">${esc(x.t)}</span>`});
+    else if (Number(x.dt) >= t0) done.push({pi: pi, nid: x.id, done: true, body: `<span class="nk">手寫</span><span class="ns">${esc(x.t)}</span>`});
+  }));
+  return {open, done};
+}
+function todoHtml() {
+  const r = todoRows(), total = r.open.length + r.done.length;
+  if (!total) return `<div class="newblk"><div class="new-h"><span>今日待辦事項</span><span class="nbdg zero">0</span></div><div class="new-e">沒有待辦事項（病患頁左滑可加入手寫待辦）</div></div>`;
+  let h = `<div class="newblk">` + blkHead('todo', '今日待辦事項', r.open.length, total);
+  if (!PRI_COLL.has('todo')) h += r.open.map(ckRow).join('') + doneSub('tododone', '已處理', r.done.map(ckRow));
+  return h + '</div>';
+}
+/* 今日未讀檢查檢驗報告 (每次刷新出現的今日新檢驗、培養、腫瘤指標、重點影像、病理、CXR，閱讀後打勾) */
 function newReportsHtml() {
   if (!P) return '';
+  if (!MNEW.length) return `<div class="newblk"><div class="new-h"><span>今日未讀檢查檢驗報告</span><span class="nbdg zero">0</span></div><div class="new-e">目前尚無今日新簽發的檢驗或檢查報告</div></div>`;
   const open = MNEW.filter(it => !CHECKS.includes(it.id)), done = MNEW.filter(it => CHECKS.includes(it.id));
-  const coll = PRI_COLL.has('newr');
-  if (!MNEW.length) {
-    return `<div class="newblk"><div class="new-h"><span>今日新的檢驗檢查報告</span><span class="nbdg zero">0</span></div><div class="new-e">目前尚無今日新簽發的檢驗或檢查報告</div></div>`;
-  }
-  const nrow = (it, isDone) => {
-    const p = P[it.pi] || {};
-    return `<div class="ck nrw${isDone ? ' done' : ''}" role="checkbox" aria-checked="${isDone}" tabindex="0" data-id="${esc(it.id)}"><span class="cbx"></span><span class="idc"><span class="bed">${esc(p.bed)}</span><span class="nm">${esc(p.name)}</span><span class="pmeta">${esc(p.chart || '')}</span><span class="pmeta">${esc(p.vs || '')}</span></span><span class="nbody">${it.t ? `<span class="ntm">${esc(it.t)}</span>` : ''}${it.k ? `<span class="nk${it.abn ? ' abn' : ''}">${esc(it.k)}</span>` : ''}<span class="ns${it.abn ? ' abn' : ''}">${esc(it.s)}</span></span><button class="go" type="button" data-go="${Number(it.pi)}" aria-label="開啟${U.pt}頁">›</button></div>`;
-  };
-  const clrBtn = !coll && open.length ? '<button class="nclr" type="button" data-newall="1">全部已讀</button>' : '';
-  let h = `<div class="newblk"><div class="new-h tg" role="button" tabindex="0" aria-expanded="${!coll}" data-gtog="newr"><span>今日新的檢驗檢查報告</span><span class="nbdg${open.length ? '' : ' zero'}">未讀 ${open.length} / ${MNEW.length}</span>${clrBtn}<span class="chev${clrBtn ? '' : ' solo'}">${coll ? '▸' : '▾'}</span></div>`;
-  if (!coll) {
-    h += open.map(it => nrow(it, false)).join('');
-    if (done.length) {
-      const dc = PRI_COLL.has('newrdone');
-      h += `<div class="new-sub tg" role="button" tabindex="0" aria-expanded="${!dc}" data-gtog="newrdone"><span>已讀報告 ${done.length}</span><span class="chev">${dc ? '▸' : '▾'}</span></div>` + (dc ? '' : done.map(it => nrow(it, true)).join(''));
-    }
-  }
+  const body = it => `${it.t ? `<span class="ntm">${esc(it.t)}</span>` : ''}${it.k ? `<span class="nk${it.abn ? ' abn' : ''}">${esc(it.k)}</span>` : ''}<span class="ns${it.abn ? ' abn' : ''}">${esc(it.s)}</span>`;
+  const clrBtn = !PRI_COLL.has('newr') && open.length ? '<button class="nclr" type="button" data-newall="1">全部已讀</button>' : '';
+  let h = `<div class="newblk">` + blkHead('newr', '今日未讀檢查檢驗報告', open.length, MNEW.length, clrBtn);
+  if (!PRI_COLL.has('newr')) h += open.map(it => ckRow({pi: it.pi, id: it.id, done: false, body: body(it)})).join('')
+    + doneSub('newrdone', '已讀報告', done.map(it => ckRow({pi: it.pi, id: it.id, done: true, body: body(it)})));
   return h + '</div>';
 }
 function markAllNewRead() {
@@ -239,41 +266,39 @@ function markAllNewRead() {
   renderPri(); renderTabs();
   return saveChecks();
 }
-/* 今日摘要（優先頁頂部）：待做 = 未完成的待處理文字；今天完成 = 今天勾掉的優先項目、新報告與待處理文字（附時間） */
-function todayHtml() {
-  if (!P) return '';
-  const t0 = new Date().setHours(0, 0, 0, 0), ct = NOTES._ct || {};
-  const hm = ms => { const d = new Date(Number(ms)); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
-  const open = [], done = [];
-  modeSet(false).forEach(pi => noteItems(P[pi].chart).forEach(x => {   // the current mode's patients only
-    if (!x.t) return;
-    if (!x.done) open.push({pi: pi, text: x.t});
-    else if (Number(x.dt) >= t0) done.push({pi: pi, text: x.t, t: Number(x.dt)});
-  }));
-  MITEMS.forEach(it => { if (CHECKS.includes(it.id) && Number(ct[it.id]) >= t0) done.push({pi: it.pi, text: it.txt, t: Number(ct[it.id])}); });
-  MNEW.forEach(it => { if (CHECKS.includes(it.id) && Number(ct[it.id]) >= t0) done.push({pi: it.pi, text: `[${it.k}] ${it.s}`, t: Number(ct[it.id])}); });
-  const priOpen = MITEMS.filter(it => !CHECKS.includes(it.id)).length;
-  /* 「清除」只把清除當下以前完成的項目從這張卡藏起來（NOTES._tclr = ms）；勾選與病患頁的已完成待辦都不動 */
-  const clr = Number(NOTES._tclr) || 0, shown = done.filter(r => r.t > clr);
-  shown.sort((a, b) => b.t - a.t);
-  const who = pi => `<b>${esc(P[pi].bed)} ${esc(P[pi].name)}</b>`;
-  let h = `<div class="today"><div class="tdy-h"><span>今日</span><small>待做 ${open.length} · 優先未勾 ${priOpen} · 今天完成 ${shown.length}</small></div>`;
-  h += open.length ? open.slice(0, 40).map(r => `<div class="tdy-r" data-go="${r.pi}">${who(r.pi)}<span>${esc(r.text)}</span></div>`).join('') : '<div class="tdy-e">沒有未完成的待處理文字</div>';
-  if (shown.length) h += '<div class="tdy-sub"><span>今天完成</span><button class="tdy-clr" type="button" data-tclr="1">清除</button></div>' + shown.slice(0, 40).map(r => `<div class="tdy-r done" data-go="${r.pi}"><small>${hm(r.t)}</small>${who(r.pi)}<span>${esc(r.text)}</span></div>`).join('');
-  return h + '</div>';
+/* 今日處理: one line per patient of the mode's set, bed／name／chart no.／已完成：… (items ticked or finished today) */
+function todayDoneLines() {
+  const t0 = t0Today(), ct = NOTES._ct || {}, by = new Map();
+  const add = (pi, txt) => { if (!by.has(pi)) by.set(pi, []); const L = by.get(pi); if (!L.includes(txt)) L.push(txt); };
+  const tickedToday = id => CHECKS.includes(id) && Number(ct[id]) >= t0;
+  MITEMS.forEach(it => { if (tickedToday(it.id)) add(it.pi, it.txt); });
+  MTODO.forEach(it => { if (tickedToday(it.id)) add(it.pi, `待辦「${it.txt}」`); });
+  MNEW.forEach(it => { if (tickedToday(it.id)) add(it.pi, `已讀 ${it.k ? it.k + ' ' : ''}${it.s}`); });
+  modeSet(false).forEach(pi => noteItems(P[pi].chart).forEach(x => { if (x.t && x.done && Number(x.dt) >= t0) add(pi, `待辦「${x.t}」`); }));
+  return Array.from(by.keys()).sort((a, b) => cmpWard(P[a], P[b]) || a - b)
+    .map(pi => `${P[pi].bed}／${P[pi].name}／${P[pi].chart}／已完成：${by.get(pi).join('、')}`);
+}
+function openTodayDone() {
+  const lines = todayDoneLines(), txt = lines.join('\n');
+  const box = $('#tdx');
+  box.innerHTML = `<div class="tdx-in"><div class="tdx-h">今日處理 <small>${lines.length} 人</small></div><textarea readonly class="tdx-t" rows="12">${esc(txt || '今天尚無已完成項目')}</textarea><div class="tdx-b"><button type="button" data-tdxcopy="1"${txt ? '' : ' disabled'}>複製</button><button type="button" data-tdxclose="1">關閉</button></div></div>`;
+  box.classList.add('on');
+}
+async function copyTodayDone() {
+  const t = $('#tdx .tdx-t'); if (!t) return;
+  try { await navigator.clipboard.writeText(t.value); toast('已複製'); }
+  catch (e) { t.focus(); t.select(); try { document.execCommand('copy'); toast('已複製'); } catch (e2) { toast('請長按文字自行複製'); } }
 }
 function renderPri() {
   const el = $('#pri');
   const me = modeEmpty();
   if (me) { el.innerHTML = me; return; }
-  const topBlocks = newReportsHtml() + todayHtml();
-  if (!MITEMS.length) { el.innerHTML = topBlocks + '<div class="empty">目前沒有需要優先處理的項目<small>門檻見「⋯」選單的「優先門檻」</small></div>'; return; }
   const groups = patientGroups(), open = groups.filter(x => !x.done), done = groups.filter(x => x.done);
-  /* row: [✓] | bed / name / chart + attending | chips: 生命徵象 (g1) first, then the other colour blocks in fixed order, every row the same */
-  const row = x => { const p = P[x.pi] || {}, its = x.its.slice().sort((a, b) => a.g - b.g);
-    return `<div class="ck${x.done ? ' done' : ''}" role="checkbox" aria-checked="${x.done}" tabindex="0" data-pi="${Number(x.pi)}"><span class="cbx"></span><span class="idc"><span class="bed">${esc(p.bed)}</span><span class="nm">${esc(p.name)}</span><span class="pmeta">${esc(p.chart || '')}</span><span class="pmeta">${esc(p.vs || '')}</span></span><span class="pchips">${its.map(chipHtml).join('')}</span><button class="go" type="button" data-go="${Number(x.pi)}" aria-label="開啟${U.pt}頁">›</button></div>`; };
-  let h = topBlocks + `<div class="pg"><span>${done.length} / ${groups.length} 人</span><div class="pgb"><span style="width:${Math.round(done.length / groups.length * 100)}%"></span></div><button class="docb" data-doc="pri" type="button">輸出 Doc</button></div>`;
-  /* 各分組標題是 toggle list：點一下收合 / 展開（收合狀態只在記憶體，鎖定後重置） */
+  const gname = g => (GROUPS.find(x => x.g === g) || {}).name || '';
+  const row = x => ckRow({pi: x.pi, g: x.g, done: x.done, body: `<span class="pchips">${x.its.map(chipHtml).join('')}</span>${x.done ? `<small class="dgn">${esc(gname(x.g))}</small>` : ''}`});
+  let h = todoHtml() + newReportsHtml();
+  h += `<div class="pg"><span>${done.length} / ${groups.length} 項</span><div class="pgb"><span style="width:${groups.length ? Math.round(done.length / groups.length * 100) : 0}%"></span></div><button class="docb" data-tdx="1" type="button">今日處理</button></div>`;
+  if (!groups.length) h += '<div class="empty">目前沒有需要優先處理的項目<small>門檻見「⋯」選單的「優先門檻」</small></div>';
   GROUPS.forEach(g => { const rows = open.filter(x => x.g === g.g);
     if (rows.length) { const c = PRI_COLL.has(g.g);
       h += `<div class="gh g${g.g} tg" role="button" tabindex="0" aria-expanded="${!c}" data-gtog="${g.g}"><i></i>${g.name} · ${rows.length}<span class="chev">${c ? '▸' : '▾'}</span></div>` + (c ? '' : rows.map(row).join('')); } });
@@ -281,9 +306,9 @@ function renderPri() {
     h += `<div class="donehd tg" role="button" tabindex="0" aria-expanded="${!c}" data-gtog="done">已處理 ${done.length}<span class="chev">${c ? '▸' : '▾'}</span></div>` + (c ? '' : done.map(row).join('')); }
   el.innerHTML = h;
 }
-/* tick / untick every priority item of one patient (one row = one patient) */
-function togglePatient(pi) {
-  const ids = ITEMS.filter(it => it.pi === pi).map(it => it.id);
+/* tick / untick every item of one patient in one group (one row) */
+function togglePatient(pi, g) {
+  const ids = ITEMS.filter(it => it.pi === pi && (g == null || it.g === g)).map(it => it.id);
   const all = ids.length > 0 && ids.every(id => CHECKS.includes(id));
   const before = CHECKS.slice();
   CHECKS = all ? CHECKS.filter(id => !ids.includes(id)) : CHECKS.concat(ids.filter(id => !CHECKS.includes(id)));
@@ -291,6 +316,12 @@ function togglePatient(pi) {
   renderPri(); renderTabs();
   if ($('#detail').style.display === 'block' && st.cur >= 0) renderPend(st.order[st.cur]);
   return saveChecks();
+}
+/* a hand-written 待辦 ticked on the 優先 tab: the same done / dt fields the patient page sets */
+function toggleNoteByChart(chart, id) {
+  const n = NOTES[chart]; if (!n || !Array.isArray(n.items)) return;
+  n.items = n.items.map(x => x.id === id ? Object.assign({}, x, {done: !x.done, dt: x.done ? null : Date.now()}) : x);
+  saveNotes(); renderPri(); renderTabs();
 }
 
 function renderAll() {
@@ -375,7 +406,7 @@ function toggleCheck(id) {
 
 /* ================= patient page ================= */
 const STRIP_W = 340, STRIP_L = 92, STRIP_R = 334, STRIP_ROW = 46, STRIP_SPAN = 72 * 3600e3;
-const STRIP_TRIG = {T: 'T', HR: 'HR', BP: 'SBP', SpO2: 'SpO2', RR: 'RR'};   // strip -> priority item key
+const STRIP_TRIG = {T: ['T', 'NF'], HR: ['HR'], BP: ['BP'], SpO2: ['SpO2'], RR: ['RR']};   // strip -> priority item keys
 let stripSel = null;                       // index into p.ser of the tapped time; null = latest values
 const fin = v => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null;
 function latestIdx(ser, col) { for (let i = ser.length - 1; i >= 0; i--) if (Array.isArray(ser[i]) && fin(ser[i][col]) != null) return i; return -1; }
@@ -406,8 +437,10 @@ function stripsSVG(p, sel) {
     const pts = ser.filter(r => Array.isArray(r) && fin(r[spec.col]) != null);
     if (spec.key === 'BP') pts.forEach(r => { const d = fin(r[spec.col + 1]); s += `<line class="bp" x1="${X(r[0])}" x2="${X(r[0])}" y1="${Y(r[spec.col])}" y2="${Y(d == null ? r[spec.col] : d)}"/>`; });
     else if (pts.length > 1) s += `<polyline class="ln" points="${pts.map(r => `${X(r[0])},${Y(r[spec.col])}`).join(' ')}"/>`;
-    const li = latestIdx(ser, spec.col), trig = mine.find(it => it.key === STRIP_TRIG[spec.key]);
-    if (li >= 0) s += `<circle class="dot${trig ? ' gv' : ''}" cx="${X(ser[li][0])}" cy="${Y(ser[li][spec.col])}" r="3"/>`;
+    const li = latestIdx(ser, spec.col), trig = mine.find(it => STRIP_TRIG[spec.key].includes(it.key));
+    /* v81: a red dot on EVERY reading over the 優先 threshold in the 72 h, plus the usual dot on the latest one */
+    pts.forEach(r => { const i = ser.indexOf(r); if (i !== li && spec.bad(r)) s += `<circle class="dot gv" cx="${X(r[0])}" cy="${Y(r[spec.col])}" r="2.6"/>`; });
+    if (li >= 0) s += `<circle class="dot${spec.bad(ser[li]) ? ' gv' : ''}" cx="${X(ser[li][0])}" cy="${Y(ser[li][spec.col])}" r="3"/>`;
     const row = sel != null && ser[sel] ? ser[sel] : (li >= 0 ? ser[li] : null);
     s += `<text class="sl" x="0" y="${yo + 11}">${spec.label}</text><text class="sv${sel == null && trig ? ' gv' : ''}" x="0" y="${yo + 34}">${stripText(spec, row)}</text>`;
   });
@@ -438,7 +471,7 @@ function bindStrips(p) {
 
 /* lab grid cell: normal = grey, mildly abnormal = bold + arrow, a priority item = the group's soft colour */
 function labCell(l, it, isTm) {
-  const cls = it ? 'p' + ({1: 'v', 2: 'n', 3: 'b', 4: 'a', 5: 'e', 6: 'o'}[it.g] || 'o') : l.abn ? 'mild' : '';
+  const cls = it ? 'p' + ({3: 'b', 4: 'v', 5: 'a', 6: 'e', 7: 'o'}[it.g] || 'o') : l.abn ? 'mild' : '';
   const arr = isTm ? (l.abn ? '↑' : '') : labArrow(l.l, l.v);
   return `<div class="lc ${cls}${st.labSel && st.labSel.has(l.l) ? ' sel' : ''}" data-lab="${esc(l.l)}"><div class="l">${esc(l.l)}${l.d ? ' <small>' + esc(l.d) + '</small>' : ''}</div><div class="v">${esc(labText(l))}${arr}</div></div>`;
 }
@@ -510,7 +543,7 @@ function openLab(labels) {
   }
   $('#labb').innerHTML = h; $('#labb').scrollTop = 0; $('#lab').classList.add('on');
 }
-const closeLab = () => $('#lab').classList.remove('on');
+const closeLab = () => { $('#lab').classList.remove('on'); if ($('#labb')) $('#labb').innerHTML = ''; };
 /* strict CSP-safe data URI for the latest CXR thumbnail / zoom viewer (no external URLs, no blob:) */
 function cxrSrc(cxr) {
   if (!cxr || typeof cxr !== 'object') return '';
@@ -536,7 +569,8 @@ function closeCxr() {
 function labCardHtml(p, i) {
   const labs = Array.isArray(p.labs) ? p.labs : [], its = ITEMS.filter(it => it.pi === i), notes = Array.isArray(p.notes) ? p.notes : [];
   const tms = (Array.isArray(p.tms) ? p.tms : []).filter(x => x && typeof x === 'object' && x.l && x.v);
-  const grid = (names, cols) => { const L = labs.filter(l => l && names.includes(l.l) && l.v); return L.length ? `<div class="lg c${cols}">${L.map(l => labCell(l, its.find(it => it.key === l.l), false)).join('')}</div>` : ''; };
+  const tileMatch = l => its.find(it => it.key === l.l || (l.l === 'ANC' && it.key === 'NF') || (l.l === 'Cre' && it.key === 'AKI'));
+  const grid = (names, cols) => { const L = labs.filter(l => l && names.includes(l.l) && l.v); return L.length ? `<div class="lg c${cols}">${L.map(l => labCell(l, tileMatch(l), false)).join('')}</div>` : ''; };
   const hemo = grid(['WBC', 'ANC', 'Hb', 'PLT'], 4), chem = grid(['Cre', 'BUN', 'ALT', 'T-bil', 'INR', 'Na', 'K', 'Ca', 'LDH'], 3);
   const inf = grid(['hsCRP', 'PCT', 'Lactate'], 3), gas = grid(['pH', 'pCO2', 'pO2', 'HCO3', 'BE'], 3);
   const tmGrid = tms.length ? `<div class="lg c3">${tms.map(l => labCell(l, null, true)).join('')}</div>` : '';
@@ -558,7 +592,9 @@ function renderPend(i) {
   el.style.display = '';
   NOTE_I = i;
   $('#np').append($('#npd'), $('#npbar'));   // checklist / recording elements
-  el.innerHTML = '<h3>待處理</h3>' + its.map(it => `<div class="ck pk${CHECKS.includes(it.id) ? ' done' : ''}" role="checkbox" aria-checked="${CHECKS.includes(it.id)}" tabindex="0" data-id="${esc(it.id)}"><span class="cbx"></span>${chipHtml(it)}</div>`).join('') + '<div id="npslot"></div>';
+  const tds = TODO_ITEMS.filter(it => it.pi === i);
+  el.innerHTML = '<h3>待處理</h3>' + its.map(it => `<div class="ck pk${CHECKS.includes(it.id) ? ' done' : ''}" role="checkbox" aria-checked="${CHECKS.includes(it.id)}" tabindex="0" data-id="${esc(it.id)}"><span class="cbx"></span>${chipHtml(it)}</div>`).join('')
+    + tds.map(it => `<div class="ck pk${CHECKS.includes(it.id) ? ' done' : ''}" role="checkbox" aria-checked="${CHECKS.includes(it.id)}" tabindex="0" data-id="${esc(it.id)}"><span class="cbx"></span><span class="tdt"><span class="chip g7">待辦</span> ${esc(it.txt)}</span></div>`).join('') + '<div id="npslot"></div>';
   $('#npslot').append($('#npd'), $('#npbar'));
   drawNote();
 }
@@ -586,7 +622,12 @@ function renderDetail(i, from) {
   const uo = p.uo != null ? `${esc(p.uo)} ml <small>（00:00–${esc(uoTo || '資料時間')}）</small>` : '';
   /* rt = when this record was fetched; a record carried over from the last full run is older than the data stamp */
   const rti = rtInfo(p.rt, D && D.stamp), rtTxt = rti ? `${esc(rti.txt)}${rti.old ? ' <small class="gv">（上次完整更新）</small>' : ''}` : '';
-  const props = [[U.chart, esc(p.chart)], ['科別', [esc(p.dept), esc(p.zone)].filter(Boolean).join(' · ')], ['主治', esc(p.vs)], ['入院', esc(p.adm)], ['體重', wt], ['IO 入/出', io], ['UO 尿量（今日累計）', uo], ['標記', tags(p)], ['資料時間', rtTxt]].filter(r => r[1]);
+  /* v81: Bundle care tubes (days since insertion; CVC / DLC / Foley red from day 7), dialysis, 3-day UO, weight vs admission */
+  const tubes = (Array.isArray(p.tubes) ? p.tubes : []).filter(t => t && typeof t === 'object').map(t => `<span class="tube${t.over || t.dc === '未決定' ? ' gv' : ''}">${esc(t.n)}${t.d != null && t.d !== '' ? ' D' + esc(t.d) : ''}${t.dc ? ' · ' + esc(t.dc) : ''}</span>`).join('');
+  const hd = p.hd && typeof p.hd === 'object' ? [esc(p.hd.mode || 'HD'), p.hd.last ? '上次 ' + esc(String(p.hd.last).slice(5).replace('-', '/')) : '', p.hd.dw ? '乾體重 ' + esc(p.hd.dw) + ' kg' : '', esc(p.hd.acc || '') + (p.hd.site ? ` <small>${esc(p.hd.site)}</small>` : '')].filter(Boolean).join(' · ') : '';
+  const uo3 = Array.isArray(p.uo3) && p.uo3.some(v => v != null) ? p.uo3.map(v => v == null ? '–' : `<span${Number(v) < 500 ? ' class="gv"' : ''}>${esc(v)}</span>`).join(' / ') + ' ml <small>（前 3 天）</small>' : '';
+  const wa = p.wadm && typeof p.wadm === 'object' && p.wadm.kg != null ? `${esc(p.wadm.kg)} kg <small>${esc(String(p.wadm.dt || '').slice(5).replace('-', '/'))}</small>` : '';
+  const props = [[U.chart, esc(p.chart)], ['科別', [esc(p.dept), esc(p.zone)].filter(Boolean).join(' · ')], ['主治', esc(p.vs)], ['入院', esc(p.adm)], ['體重', wt], ['入院體重', wa], ['IO 入/出', io], ['UO 尿量（今日累計）', uo], ['UO 前 3 天', uo3], ['管路', tubes], ['洗腎', hd], ['標記', tags(p)], ['資料時間', rtTxt]].filter(r => r[1]);
   /* consultation info block near the top when this record has unreplied MO/HEMA consultations */
   const cs = consForPatient(p, consList());
   const consHtml = cs.length ? `<div class="blk consblk"><h3>會診資訊（未回覆 ${cs.length}）</h3>` + cs.map(c => {
@@ -605,10 +646,11 @@ function renderDetail(i, from) {
   /* memo block at the top (read first, before vital signs): the PC's text (p.spx, from a local .xlsx / .csv,
      read-only) above the hand-written box; open when either has content */
   const spHand = (NOTES[p.chart] || {}).sp || '';
-  const spFold = fold(U.sp + '事項',(p.spx || spHand) ? '有內容' : '',
-    (p.spx ? `<div class="sub2">電腦帶入</div><div class="memo">${esc(p.spx)}</div><div class="sub2">手寫（只存這支手機）</div>` : '')
-    + `<textarea id="spx" class="spx" rows="4" placeholder="自行輸入（只存在這支手機，加密保存）">${esc(spHand)}</textarea>`,
-    !!(p.spx || spHand));
+  /* v81: the PC's lines and the identity tags are appended once into this box (mergeAllSp), never overwriting what was typed */
+  const spFold = fold(U.sp + '事項', spHand ? '有內容' : '',
+    `<textarea id="spx" class="spx" rows="${Math.min(12, Math.max(4, spHand.split('\n').length + 1))}" placeholder="自行輸入（只存在這支手機，加密保存）">${esc(spHand)}</textarea>`
+    + ((p.spx || (Array.isArray(p.idt) && p.idt.length)) ? `<div class="sub2">電腦帶入的${U.sp}與身分標籤已自動接在上面（只加一次，刪掉不會再出現）</div>` : ''),
+    !!spHand);
   let h = `<div class="dh"><h2 class="ttl"><span class="b">${esc(p.bed)}</span>${esc(p.name)}</h2></div>
   <dl class="props">${props.map(r => `<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('')}</dl>
   ${consHtml}
@@ -643,7 +685,7 @@ function renderDetail(i, from) {
   const cx = micro.filter(([, rows]) => objs(rows).length).map(([k, rows]) => cbox(k, objs(rows).length, `<div class="cm">${objs(rows).map(culRow).join('')}</div>`)).join('') + (p.fw ? `<div class="row">${mk('Fever work-up?', true)}</div>` : '');
   const today = Array.isArray(p.today) ? p.today : [];
   /* drugs: the flagged ones (meds) and the other active drugs (others) in one list, boxed by pharmacy category */
-  const drugs = objs(p.meds).concat(objs(p.others)), PHARM = ['抗生素', '止痛藥', '抗凝血·抗血小板', '抗癌藥', '類固醇', '升壓劑', '腸胃藥', '其他'];
+  const drugs = objs(p.meds).concat(objs(p.others)), PHARM = ['抗生素', '止痛藥', '抗凝血·抗血小板', '抗癌藥', '類固醇', '升壓劑', '利尿劑', '降壓劑', '腸胃藥', '其他', '自備藥'];
   /* one grid row per drug: 藥名 (left) | 劑量 | 途徑 | 頻次 | 天數 (right) so every row lines up. dose/route are already split off
      by the server; the name still carries them at its end, so strip those trailing tokens case-insensitively for display */
   const drugName = m => { const toks = String(m.n || '').split(' '); const tail = [m.route, m.dose].filter(Boolean);
@@ -686,7 +728,7 @@ function renderDetail(i, from) {
     if (v.trim()) n.sp = v; else delete n.sp;
     if (Object.keys(n).length) NOTES[p.chart] = n; else delete NOTES[p.chart];
     noteSaveSoon();
-    const s = $('#spx').closest('details').querySelector('summary small'); if (s) s.textContent = (v.trim() || p.spx) ? '有內容' : '';
+    const s = $('#spx').closest('details').querySelector('summary small'); if (s) s.textContent = v.trim() ? '有內容' : '';
   };
   $('#prev').disabled = st.cur <= 0; $('#next').disabled = st.cur >= st.order.length - 1;
   $('#prev').onclick = () => go(-1); $('#next').onclick = () => go(1);
@@ -707,7 +749,7 @@ function toast(text){const t=$('#toast');t.textContent=text;t.classList.add('on'
 function ask(text,info){return new Promise(res=>{$('#dtx').textContent=text;$('#dno').style.display=info?'none':'';const d=$('#dlg');d.classList.add('on');
  const fin=v=>{d.classList.remove('on');$('#dok').onclick=null;$('#dno').onclick=null;res(v)};
  $('#dok').onclick=()=>fin(true);$('#dno').onclick=()=>fin(false)})}
-function helpText(){return priorityHelp().map(g=>g.name+'\n'+g.lines.map(l=>'・'+l).join('\n')).join('\n\n')+'\n\n每個項目各自一行，可打勾。'}
+function helpText(){return '今日待辦事項\n・Bundle care：CVC / DLC / Foley 放置 ≥ 7 天\n・IV 抗生素但尚未會診感染科\n・病患頁左滑加入的手寫待辦\n\n今日未讀檢查檢驗報告\n・今日新簽發的檢驗、培養、腫瘤指標、影像、病理、CXR\n\n'+priorityHelp().map(g=>g.name+'\n'+g.lines.map(l=>'・'+l).join('\n')).join('\n\n')+'\n\n每位'+U.pt+'在每組一行，打勾後移到「已處理」；每天 00:00 清空勾選。'}
 function openMenu(){$('#ver').textContent=U.duty+' '+APP_V;$('#menu').classList.add('on')}
 function closeMenu(){$('#menu').classList.remove('on')}
 
@@ -728,17 +770,19 @@ document.addEventListener('click',e=>{
  const lmd=t.closest('[data-labmode]');if(lmd){st.labMode=!st.labMode;if(!st.labMode)st.labSel=new Set();renderLabCard();return}
  const lgo=t.closest('[data-labgo]');if(lgo){openLab([...st.labSel]);return}
  const lct=t.closest('.lc[data-lab]');if(lct&&st.labMode){toggleLabSel(lct.dataset.lab);return}
- const dcb=t.closest('[data-doc]');if(dcb){exportDoc(dcb.dataset.doc);return}
+ if(t.closest('[data-tdx]')){openTodayDone();return}
+ if(t.closest('[data-tdxcopy]')){copyTodayDone();return}
+ if(t.closest('[data-tdxclose]')||t.id==='tdx'){$('#tdx').classList.remove('on');return}
  const nall=t.closest('[data-newall]');if(nall){e.stopPropagation();markAllNewRead();return}
  const gt=t.closest('[data-gtog]');if(gt){const raw=gt.dataset.gtog,k=/^\d+$/.test(raw)?+raw:raw;if(PRI_COLL.has(k))PRI_COLL.delete(k);else PRI_COLL.add(k);renderPri();return}
  const tcl=t.closest('[data-tclr]');if(tcl){NOTES._tclr=Date.now();saveNotes();renderPri();return}
  const gb=t.closest('[data-go]');if(gb){renderDetail(+gb.dataset.go,'pri');return}
- const ck=t.closest('.ck');if(ck){if(ck.dataset.pi!==undefined)togglePatient(+ck.dataset.pi);else toggleCheck(ck.dataset.id);return}
+ const ck=t.closest('.ck');if(ck){if(ck.dataset.nid!==undefined)toggleNoteByChart(ck.dataset.nchart,ck.dataset.nid);else if(ck.dataset.pi!==undefined)togglePatient(+ck.dataset.pi,ck.dataset.g!==undefined?+ck.dataset.g:null);else toggleCheck(ck.dataset.id);return}
  const pr=t.closest('.pr');if(pr){renderDetail(+pr.dataset.i,'all');return}
  if(t.closest('#mn')){openMenu();return}
  const ac=t.closest('[data-act]');
  if(ac){const a=ac.dataset.act;
-  if(a==='lock'){closeMenu();lock()}else if(a==='import'){closeMenu();$('#impf').value='';$('#impf').click()}else if(a==='clear'){closeMenu();clearLocal()}else if(a==='help'){closeMenu();ask(helpText(),true)}else if(a==='reopen')lock();return}
+  if(a==='lock'){closeMenu();lock()}else if(a==='import'){closeMenu();$('#impf').value='';$('#impf').click()}else if(a==='clear'){closeMenu();clearLocal()}else if(a==='reset'){closeMenu();resetReg()}else if(a==='help'){closeMenu();ask(helpText(),true)}else if(a==='reopen')lock();return}
  if(t.id==='menu')closeMenu()});
 document.addEventListener('contextmenu',e=>{if(e.target.closest&&e.target.closest('.lc[data-lab]'))e.preventDefault()});
 document.addEventListener('dblclick',e=>{const l=e.target.closest&&e.target.closest('.lc[data-lab]');if(l&&P&&!st.labMode)openLab([l.dataset.lab])});
@@ -746,7 +790,7 @@ $('#q').addEventListener('input',e=>{if(!P)return;st.q=e.target.value;renderAll(
 $('#back').onclick=closeDetail;
 /* tick rows and patient rows are plain elements: Enter / Space on a focused one acts like a tap */
 document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches&&e.target.matches('.ck,.pr,.ltr')){e.preventDefault();e.target.click()}});
-window.addEventListener('keydown',e=>{if($('#cxrv').classList.contains('on')&&e.key==='Escape'){closeCxr();return}if($('#lab').classList.contains('on')&&e.key==='Escape'){closeLab();return}if($('#detail').style.display!=='block')return;if(e.key==='ArrowLeft')go(-1);if(e.key==='ArrowRight')go(1);if(e.key==='Escape')closeDetail()});
+window.addEventListener('keydown',e=>{if($('#cxrv').classList.contains('on')&&e.key==='Escape'){closeCxr();return}if($('#lab').classList.contains('on')&&e.key==='Escape'){closeLab();return}if($('#tdx')&&$('#tdx').classList.contains('on')&&e.key==='Escape'){$('#tdx').classList.remove('on');return}if($('#detail').style.display!=='block')return;if(e.key==='ArrowLeft')go(-1);if(e.key==='ArrowRight')go(1);if(e.key==='Escape')closeDetail()});
 
 /* ================= v73 first-page cipher (system C: token grid) =================
  * On the first screens (boot / setup / pending / login, plus the footer button) every non-space character is drawn as a small
@@ -1041,7 +1085,23 @@ function applyData(d) {
   REQ_MSG = `已載入新資料（${clip(D.stamp)}）`;
   stopPoll();
   if (recalc()) saveChecks();
+  mergeAllSp();
   renderTabs(); renderPri(); renderAll(); renderSys();
+}
+/* v81: append the PC's special-handoff lines (p.spx) and the identity tags (p.idt) under the hand-written box of each patient,
+ * once per line (NOTES[chart].spm remembers what was appended, so a line the user deleted never comes back) */
+function mergeAllSp() {
+  if (!P || !NOTES) return;
+  let changed = false;
+  P.forEach(p => {
+    if (!p || !p.chart || (!p.spx && !(Array.isArray(p.idt) && p.idt.length))) return;
+    const n = Object.assign({}, NOTES[p.chart] || {}), r = mergeSp(n.sp, n.spm, p.spx, p.idt);
+    if (!r.added && (n.spm || []).length === r.spm.length) return;
+    if (r.sp.trim()) n.sp = r.sp;
+    n.spm = r.spm.slice(-200);
+    NOTES[p.chart] = n; changed = true;
+  });
+  if (changed) saveNotes();
 }
 
 async function refreshStatus() {
@@ -1445,11 +1505,17 @@ async function start(d) {
   REQ_MSG = '';
   ITEMS = priorityItems(P);
   NEW_ITEMS = allNewReportItems(P);
+  TODO_ITEMS = todoItems(P);
   const ticks = await loadChecks();
   if (!D) return;                                         // locked while the ticks were loading
-  CHECKS = pruneChecks(ticks, ITEMS.concat(NEW_ITEMS));   // against priority + today's new report items
   NOTES = await loadNotes();                              // 待辦 notes: sealed with the same keys as the ticks
   if (!D) return;                                         // locked while the notes were loading
+  await migrateLocalKeys();                               // re-seal prior-month checks/notes/audio under current key
+  if (!D) return;
+  /* against priority + today's new reports + auto to-dos; v81: ticks made before today's 00:00 are cleared */
+  CHECKS = dailyChecks(pruneChecks(ticks, ITEMS.concat(NEW_ITEMS, TODO_ITEMS)), NOTES._ct, Date.now());
+  if (CHECKS.length !== ticks.length) saveChecks();
+  mergeAllSp();
   refreshMode();                                          // the Lite ticks are in the notes
   st.tab = 'pri';
   renderTabs(); renderPri(); renderAll();
@@ -1473,20 +1539,21 @@ function lock() {
   if (AUTH) AUTH.fill(0);
   KEYS = null; KEK = null; AUTH = null; USER = null; LOGIN_KEY = null; D = null; P = null; PENDING = null;
   closeLab(); closeCxr(); applyUi(null);                              // wording goes back to the neutral labels with the data
-  ITEMS = []; NEW_ITEMS = []; MITEMS = []; MNEW = []; CHECKS = []; PRI_COLL = new Set(); REQ_SENDING = false;
+  ITEMS = []; NEW_ITEMS = []; MITEMS = []; MNEW = []; MTODO = []; TODO_ITEMS = []; CHECKS = []; PRI_COLL = new Set(); REQ_SENDING = false;
   NOTES = {}; UNDO = null; NOTE_I = -1; SW0 = null; clearTimeout(NOTE_T); NOTE_T = null; SW_CHART = null;
   if (REC) { try { REC.stop(); } catch (e) { /* ignore */ } }   // onstop sees the new session and keeps nothing
   REC = null; RECCHUNKS = [];
   if (AUDIO) { AUDIO.pause(); AUDIO = null; }
+  if (AUDIO_URL) { URL.revokeObjectURL(AUDIO_URL); AUDIO_URL = null; }
   BANNER_CTX = {badStampIgnored: false, newKeyUnopenable: false, pending: false};
   st = newSt();
   // the checklist / recording elements sit inside #db while a patient page is open: bring them home before #db is wiped
   if ($('#np') && $('#npd') && $('#npbar')) $('#np').append($('#npd'), $('#npbar'));
-  ['#pri', '#cards', '#zone', '#lite', '#mpk', '#mstamp', '#allh', '#mdb', '#db', '#meta', '#nline', '#banner', '#toast', '#dtx', '#npd', '#npbar', '#printdoc'].forEach(s => { $(s).innerHTML = ''; $(s).textContent = ''; });
+  ['#pri', '#cards', '#zone', '#lite', '#mpk', '#mstamp', '#allh', '#mdb', '#db', '#labb', '#meta', '#nline', '#banner', '#toast', '#dtx', '#tdx', '#npd', '#npbar', '#printdoc'].forEach(s => { if ($(s)) { $(s).innerHTML = ''; $(s).textContent = ''; } });
   document.body.style.overflow = '';
   $('#q').value = ''; $('#lp').value = ''; $('#lu').value = ''; REQ_MSG = '';
   $('.tb [data-tab=pri]').textContent = '優先'; $('.tb [data-tab=all]').textContent = '全部';
-  ['#menu', '#dlg', '#toast'].forEach(s => $(s).classList.remove('on'));
+  ['#menu', '#dlg', '#toast', '#tdx', '#lab'].forEach(s => { if ($(s)) $(s).classList.remove('on'); });
   $('#detail').style.display = 'none'; document.body.style.overflow = ''; hist('');
   if (!REG || REG.state !== 'ok') return;
   if (BLOB) showLogin(); else showBoot('尚無資料，請連 4G 開啟以下載', true);
@@ -1502,6 +1569,39 @@ async function clearLocal() {
   BLOB = null; STATUS = null;
   lock();                                   // back to the boot / login screen with no data
   toast('已清除病患資料');
+}
+async function resetReg() {
+  if (!await ask('重設這支手機的登記與 Face ID？重設後需重新向管理者登記。')) return;
+  lock();
+  try { await clearAll(); }
+  catch (e) { toast('重設失敗：' + (e && e.message || e)); return; }
+  REG = null; BLOB = null; STATUS = null;
+  showSetup('已重設本機登記，請重新登記');
+}
+async function migrateLocalKeys() {
+  if (!REG || REG.mode !== 'x' || !KEYS) return;
+  const target = checksKey();
+  if (!target || !target.p) return;
+  try {
+    const cRec = await loadBlob('checks');
+    if (cRec && cRec.mode === 'x' && cRec.p !== target.p) await saveChecks();
+    const nRec = await loadBlob('notes');
+    if (nRec && nRec.mode === 'x' && nRec.p !== target.p) await saveNotes();
+    for (const val of Object.values(NOTES)) {
+      const aud = val && Array.isArray(val.audio) ? val.audio : [];
+      for (const item of aud) {
+        if (!item || !item.id) continue;
+        const box = await loadBlob('audio:' + item.id);
+        if (!box || box.mode !== 'x' || box.p === target.p || !own(KEYS, box.p)) continue;
+        const pt = openBytes(KEYS[box.p], box, NOTE_INFO);
+        if (!pt) continue;
+        const newBox = sealBytes(target.ikm, pt, NOTE_INFO);
+        pt.fill(0);
+        newBox.mode = target.mode; newBox.p = target.p; newBox.mime = box.mime;
+        await saveBlob(newBox, 'audio:' + item.id);
+      }
+    }
+  } catch (e) { /* keep old blobs intact on failure */ }
 }
 
 let idleT = null, lastAct = Date.now();
@@ -1656,9 +1756,6 @@ function bindSwipe(chart) {
 function swipeDone(chart, left) {
   const pi = st.order[st.cur];
   if (left) { setTodo(chart, true, null); }
-  else if ((NOTES[chart] || {}).todo === true) {   // already 待辦: a right swipe must not clear the to-do just made
-    toast('仍在待辦中，未變更'); if (st.cur < st.order.length - 1) go(1); else closeDetail();
-  }
   else { setTodo(chart, false, pi); if (st.cur < st.order.length - 1) go(1); else closeDetail(); }
 }
 /* on = 待辦 / off = 已完成. pi = the patient page to come back to when the 復原 button is used (right swipe) */
@@ -1843,56 +1940,18 @@ $('#npbar').addEventListener('click', e => {
   const ad = t.closest('[data-adel]'); if (ad) delRec(ad.dataset.adel);
 });
 
-/* 輸出 Doc (待辦tab): only the completed items of the 待辦 patients, sent to the relay (access key required). The relay
- * writes one Google Doc per day into the Drive folder 待辦完成清單 with bed, masked name, chart no. and those items. */
-const isoDay = ms => { const d = new Date(Number(ms)); const p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
-/* kinds: todo = 已完成待辦（依目前的排序分組）; pri = 優先清單核取表（☑ 已勾選 / ☐ 未勾選，依分組）;
- * all = A4 handwriting list of everything (zone A then B; id / chart / bed / attending / flags). */
-const docRow = p => ({bed: String(p.bed || ''), name: String(p.name || ''), chart: String(p.chart || ''), vs: String(p.vs || '')});
-function docGroups(kind) {
-  const out = [];
-  if (kind === 'pri') {
-    const gs = patientGroups();
-    GROUPS.forEach(g => { const rows = gs.filter(x => x.g === g.g).sort((a, b) => a.pi - b.pi).map(x => Object.assign(docRow(P[x.pi] || {}), {chk: !!x.done}));
-      if (rows.length) out.push({h: String(g.name), rows: rows}); });
-  } else {
-    /* v66: the current mode's set; MO/HEMA grouped by zone (A then B), the other departments by department code.
-       Mode B prints both zones (modeSet(true)), as the A4 list always did - not only the zone picked on screen */
-    const CPs = modeSet(true).map(i => P[i]), grp = p => String(p.zone || p.dept || '');
-    const zs = [U.zi, U.zo].concat(Array.from(new Set(CPs.map(grp))).filter(z => z !== U.zi && z !== U.zo));
-    zs.forEach(z => { const rows = CPs.filter(p => grp(p) === z).map(p => Object.assign(docRow(p), {flags: [p.dnr ? 'DNR' : '', p.end ? 'EOL' : '', p.crit ? 'Critical' : ''].filter(Boolean)}));
-      if (rows.length) out.push({h: String(z || '–'), rows: rows}); });
-  }
-  return out;
-}
-async function exportDoc(kind) {
-  kind = kind === 'pri' ? 'pri' : 'all';
-  const groups = docGroups(kind);
-  if (!groups.length) { toast('沒有可輸出的' + U.pt); return; }
-  if (!REG || !REG.access) { toast('尚未連線，無法建立 Doc'); return; }
-  toast('建立 Google Doc 中…');
-  const win = window.open('', '_blank');     // opened inside the click (iPhone blocks popups opened after the await)
-  if (win) { try { win.opener = null; } catch (e) { /* ignore */ } }   // the Doc tab gets no handle back to this app
-  try {
-    const j = await postJSON({a: 'doc', k: REG.access, kind: kind, date: isoDay(Date.now()), groups: groups});
-    const docOk = j && j.ok && typeof j.url === 'string' && j.url.startsWith('https://docs.google.com/document/');
-    if (docOk) { toast('已建立 Google Doc'); if (win) win.location = j.url; else location.href = j.url; }
-    else if (j && j.ok && j.url) { if (win) win.close(); toast('回傳的連結不是 Google Doc，未開啟'); }
-    else { if (win) win.close(); toast(j && j.err === 'rate' ? '請稍候幾秒再試' : '建立失敗（中繼未設定或權限不足）'); }
-  } catch (e) { if (win) win.close(); toast('連線失敗，稍後再試'); }
-}
-
 /* recording: MediaRecorder; the blob is sealed before it is stored, and dropped when the session was locked meanwhile */
 async function toggleRec() {
   if (REC) { try { REC.stop(); } catch (e) { /* ignore */ } return; }
   const p = P && P[NOTE_I];
   if (!p) return;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') { toast('此瀏覽器不支援錄音'); return; }
+  const session = SESSION, chart = p.chart;
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
   catch (e) { toast('無法使用麥克風（請在設定允許）'); return; }
+  if (session !== SESSION) { stream.getTracks().forEach(t => t.stop()); return; }
   const mime = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(m => MediaRecorder.isTypeSupported(m)) || '';
-  const session = SESSION, chart = p.chart;
   let rec;
   try { rec = new MediaRecorder(stream, mime ? {mimeType: mime} : {}); }
   catch (e) { stream.getTracks().forEach(t => t.stop()); toast('無法開始錄音'); return; }
@@ -1933,9 +1992,12 @@ async function playRec(id) {
   const url = URL.createObjectURL(new Blob([pt], {type: box.mime || 'audio/webm'}));
   pt.fill(0);
   if (AUDIO) AUDIO.pause();
+  if (AUDIO_URL) URL.revokeObjectURL(AUDIO_URL);
+  AUDIO_URL = url;
   AUDIO = new Audio(url);
-  AUDIO.onended = () => URL.revokeObjectURL(url);
-  AUDIO.play().catch(() => toast('播放失敗'));
+  const revoke = () => { if (AUDIO_URL === url) { URL.revokeObjectURL(url); AUDIO_URL = null; } };
+  AUDIO.onended = revoke;
+  AUDIO.play().catch(() => { revoke(); toast('播放失敗'); });
 }
 async function delRec(id) {
   if (!await ask('刪除這段錄音？')) return;

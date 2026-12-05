@@ -172,6 +172,7 @@
   function openBody(blob, dk) {
     if (!dk || dk.length !== 64) return null;
     const nonce = b64d(blob.n), ct = b64d(blob.c), mac = b64d(blob.m);
+    if (!nonce || nonce.length !== 12) return null;
     if (!eq(hmac(dk.subarray(32), cat(nonce, ct)), mac)) return null;
     return chacha(dk.subarray(0, 32), nonce, ct);
   }
@@ -193,6 +194,7 @@
   /* unwrap the DK of pw entry e with kek64 and open the body -> plaintext or null. Does not touch kek. */
   function openPw(blob, e, kek) {
     const salt = b64d(e.s), wn = b64d(e.n), w = b64d(e.w), wm = b64d(e.m);
+    if (!wn || wn.length !== 12) return null;
     if (!eq(hmac(kek.subarray(32), cat(salt, wn, w)), wm)) return null;
     const dk = chacha(kek.subarray(0, 32), wn, w);
     const pt = openBody(blob, dk);
